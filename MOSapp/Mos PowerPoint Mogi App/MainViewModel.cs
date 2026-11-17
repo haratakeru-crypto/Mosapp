@@ -5,9 +5,13 @@ using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Diagnostics;
+using System.Threading;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Threading;
 using System.Runtime.InteropServices;
+using Libraries;
 using Newtonsoft.Json;
 using PowerPointApp = Microsoft.Office.Interop.PowerPoint.Application;
 using PowerPointPresentation = Microsoft.Office.Interop.PowerPoint.Presentation;
@@ -35,6 +39,8 @@ namespace MOS_PowerPoint_app
         private ObservableCollection<TaskResult> _taskResults;
         private int _totalScore;
         private int _maxScore;
+        private int _endExamShutdownStarted;
+        private bool _isShutdownWaitOverlayVisible;
 
         public MainViewModel()
         {
@@ -43,6 +49,7 @@ namespace MOS_PowerPoint_app
             OpenProjectCommand = new RelayCommand(p => ExecuteOpenProject(p, openAsVariant: false), _ => !_isOpeningProject);
             OpenVariantProjectCommand = new RelayCommand(p => ExecuteOpenProject(p, openAsVariant: true), CanOpenVariantProject);
             ScoreCommand = new RelayCommand(ExecuteScore, CanExecuteScore);
+            EndExamCommand = new RelayCommand(_ => ExecuteEndExam());
             TaskResults = new ObservableCollection<TaskResult>();
         }
 
@@ -74,8 +81,22 @@ namespace MOS_PowerPoint_app
             }
         }
 
+        /// <summary>前試験の PowerPoint 終了待ち（Excel/Word IsShutdownWaitOverlayVisible 相当）。</summary>
+        public bool IsShutdownWaitOverlayVisible
+        {
+            get => _isShutdownWaitOverlayVisible;
+            set
+            {
+                if (_isShutdownWaitOverlayVisible == value)
+                    return;
+                _isShutdownWaitOverlayVisible = value;
+                OnPropertyChanged();
+            }
+        }
+
         public ICommand OpenProjectCommand { get; }
         public ICommand ScoreCommand { get; }
+        public ICommand EndExamCommand { get; }
 
         public ProjectViewModel CurrentProject
         {
@@ -161,10 +182,8 @@ namespace MOS_PowerPoint_app
         public event EventHandler HideMainWindowRequested;
         /// <summary>採点完了時に発火。採点結果ダイアログの表示に使用する。</summary>
         public event EventHandler ScoreCompleted;
-#pragma warning disable 67 // イベントは外部で使用されるため警告を抑制
         public event EventHandler ShowMainWindowRequested;
         public event EventHandler ExamEnded;
-#pragma warning restore 67
 
         public ObservableCollection<TaskResult> TaskResults
         {
@@ -330,6 +349,96 @@ namespace MOS_PowerPoint_app
             CommandManager.InvalidateRequerySuggested();
         }
 
+        /// <summary>
+        /// Excel/Word ExecuteEndExam 相当。UI を先に戻し、PowerPoint 終了は STA 裏スレッド。
+        /// </summary>
+        private void ExecuteEndExam()
+        {
+            if (Interlocked.CompareExchange(ref _endExamShutdownStarted, 1, 0) != 0)
+            {
+                System.Diagnostics.Debug.WriteLine("[ExecuteEndExam] duplicate call ignored");
+                PowerPointLifecycleDiag.Log("EndExam", "duplicate-ignored");
+                return;
+            }
+
+            try { Views.PowerPointStartupInputGate.End(); } catch { /* ignore */ }
+            RequestCloseAnswerGuide();
+
+            CurrentProject = null;
+            IsVariantMode = false;
+            NotifyAnswerGuideStateChanged();
+            ResultMessage = "試験を終了しました。";
+            PowerPointLifecycleDiag.Log(
+                "EndExam",
+                $"begin-ui knownPid={PowerPointApplicationManager.CurrentExamPid} gen={PowerPointApplicationManager.CurrentSessionGeneration}");
+
+            PowerPointApplicationManager.BeginShutdownPowerPointForEndExam("EndExam");
+
+            ExamEnded?.Invoke(this, EventArgs.Empty);
+            ShowMainWindowRequested?.Invoke(this, EventArgs.Empty);
+            EnableProjectSelection();
+            PowerPointLifecycleDiag.Log("EndExam", "ui-returned");
+        }
+
+        /// <summary>
+        /// 結果画面を閉じたとき（Excel EnsureExitCleanup / Word ClearExamSessionForResultExit 相当）。
+        /// PowerPoint Quit はしない（ScoreAll 済みなら PID は既に交換済み）。
+        /// </summary>
+        public void ClearExamSessionForResultExit()
+        {
+            try { Views.PowerPointStartupInputGate.End(); } catch { /* ignore */ }
+            RequestCloseAnswerGuide();
+            CurrentProject = null;
+            IsVariantMode = false;
+            NotifyAnswerGuideStateChanged();
+            Interlocked.Exchange(ref _endExamShutdownStarted, 0);
+            EnableProjectSelection();
+            PowerPointLifecycleDiag.Log("ClearExamSessionForResultExit", "ui-cleared");
+        }
+
+        /// <summary>
+        /// 前試験の PowerPoint 終了が完了するまで待つ。Excel/Word WaitFor*ShutdownToCompleteBeforeOpeningProject 相当。
+        /// 400ms 超えたらオーバーレイを出し、タイムアウト時は ResultMessage を設定して false。
+        /// </summary>
+        public bool WaitForPowerPointShutdownToCompleteBeforeOpeningProject()
+        {
+            if (PowerPointApplicationManager.WaitForPowerPointShutdownToCompleteBeforeOpening(0))
+                return true;
+
+            const int maxWaitMs = 12_000;
+            const int overlayDelayMs = 400;
+            var disp = System.Windows.Application.Current?.Dispatcher;
+            var sw = Stopwatch.StartNew();
+            var overlayShown = false;
+            try
+            {
+                while (sw.ElapsedMilliseconds < maxWaitMs)
+                {
+                    if (PowerPointApplicationManager.WaitForPowerPointShutdownToCompleteBeforeOpening(50))
+                        return true;
+
+                    if (!overlayShown && sw.ElapsedMilliseconds >= overlayDelayMs)
+                    {
+                        IsShutdownWaitOverlayVisible = true;
+                        overlayShown = true;
+                        disp?.Invoke(() => { }, DispatcherPriority.Loaded);
+                    }
+                    else
+                    {
+                        disp?.Invoke(() => { }, DispatcherPriority.Background);
+                    }
+                }
+
+                ResultMessage =
+                    "終了処理の完了に時間がかかっています。少し待ってから、もう一度開いてください。";
+                return false;
+            }
+            finally
+            {
+                IsShutdownWaitOverlayVisible = false;
+            }
+        }
+
         private void ExecuteOpenProject(object parameter)
         {
             ExecuteOpenProject(parameter, openAsVariant: false);
@@ -351,7 +460,8 @@ namespace MOS_PowerPoint_app
                 {
                     foreach (var window in app.Windows.OfType<Views.ResultWindow>().ToList())
                     {
-                        try { window.Close(); } catch { /* ignore */ }
+                        try { window.DismissWithoutExitCleanup(); }
+                        catch { /* ignore */ }
                     }
                 }
 
@@ -394,6 +504,19 @@ namespace MOS_PowerPoint_app
                 }
 
                 DisableProjectSelection();
+
+                // Excel/Word と同様: UI スレッドで終了ゲート待ち（400ms 超でオーバーレイ）
+                if (!WaitForPowerPointShutdownToCompleteBeforeOpeningProject())
+                {
+                    EnableProjectSelection();
+                    PowerPointLifecycleDiag.Log(
+                        "OpenProject",
+                        "blocked-by-shutdown-gate variant=" + openAsVariant
+                        + " P" + project.ProjectId);
+                    return;
+                }
+
+                Interlocked.Exchange(ref _endExamShutdownStarted, 0);
                 Views.PowerPointStartupInputGate.Begin();
 
                 string filePath = project.FilePath;
@@ -455,6 +578,15 @@ namespace MOS_PowerPoint_app
                             else
                             {
                                 opened = true;
+                                try
+                                {
+                                    Libraries.PowerPointApplicationManager.NoteExamSession(pptApp);
+                                }
+                                catch (Exception noteEx)
+                                {
+                                    System.Diagnostics.Debug.WriteLine(
+                                        "[ExecuteOpenProject] NoteExamSession: " + noteEx.Message);
+                                }
                             }
                         }
                     }
@@ -620,24 +752,37 @@ namespace MOS_PowerPoint_app
                 Libraries.PPLogReader.RequestOpenTaskEvidenceFlush(CurrentProject.ProjectId);
 
                 int passedCount = 0;
+                int groupId = CurrentProject.GroupId > 0 ? CurrentProject.GroupId : 1;
                 foreach (var task in project.Tasks.OrderBy(t => t.TaskId))
                 {
                     bool passed = false;
+                    string failReason = "";
                     try
                     {
                         int attemptNo = Libraries.PPTaskAttemptRegistry.GetAttempt(CurrentProject.ProjectId, task.TaskId);
-                        passed = grader.GradeTask(CurrentProject.ProjectId, task.TaskId, attemptNo);
+                        Libraries.PowerPointScoreExplanation.ClearCheckerReason();
+                        passed = grader.GradeTask(
+                            CurrentProject.ProjectId, task.TaskId, attemptNo, false, false,
+                            out bool gateFailed, out List<string> gateActions);
+                        failReason = Libraries.PowerPointScoreExplanation.ResolveFailReason(
+                            passed, gateFailed, gateActions);
                     }
                     catch
                     {
+                        Libraries.PowerPointScoreExplanation.ClearCheckerReason();
                         passed = false;
+                        failReason = Libraries.PowerPointScoreExplanation.ResolveFailReason(
+                            passed: false, unavailable: true);
                     }
                     if (passed) passedCount++;
+                    Libraries.ScoreResultStore.RecordResult(
+                        groupId, CurrentProject.ProjectId, task.TaskId, passed, failReason);
                     var taskResult = new TaskResult
                     {
                         TaskNumber = task.TaskId,
                         IsPassed = passed,
-                        TaskName = string.IsNullOrEmpty(task.Description) ? $"タスク{task.TaskId}" : task.Description
+                        TaskName = string.IsNullOrEmpty(task.Description) ? $"タスク{task.TaskId}" : task.Description,
+                        FailReason = failReason ?? ""
                     };
                     RunOnUi(() => TaskResults.Add(taskResult));
                 }
@@ -790,5 +935,7 @@ namespace MOS_PowerPoint_app
         public int TaskNumber { get; set; }
         public bool IsPassed { get; set; }
         public string TaskName { get; set; }
+        public string FailReason { get; set; }
+        public bool HasFailReason => !string.IsNullOrEmpty(FailReason);
     }
 }

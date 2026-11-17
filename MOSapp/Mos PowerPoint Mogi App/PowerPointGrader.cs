@@ -180,6 +180,25 @@ namespace MOS_PowerPoint_app
 
         public bool GradeTask(int projectId, int taskId, int attemptNo, bool batchScoring = false, bool skipFreshSnapshotCompare = false)
         {
+            return GradeTask(
+                projectId, taskId, attemptNo, batchScoring, skipFreshSnapshotCompare,
+                out _, out _);
+        }
+
+        /// <summary>
+        /// 採点し、ゲート失敗時は学生向け動作名を gateStudentActions に載せる。
+        /// </summary>
+        public bool GradeTask(
+            int projectId,
+            int taskId,
+            int attemptNo,
+            bool batchScoring,
+            bool skipFreshSnapshotCompare,
+            out bool gateFailed,
+            out List<string> gateStudentActions)
+        {
+            gateFailed = false;
+            gateStudentActions = new List<string>();
             var swGradeTotal = Stopwatch.StartNew();
             if (_activePresentation == null)
                 return false;
@@ -189,6 +208,12 @@ namespace MOS_PowerPoint_app
             // 1. 過去の破壊的操作ログのチェック（教材 / 類題をキー分離）
             if (PPLogReader.HasLoggedDestructiveError(projectId, taskId, attemptNo, variantSetNo))
             {
+                foreach (string token in PPLogReader.GetLoggedDestructiveErrorTokens(
+                    projectId, taskId, attemptNo, variantSetNo))
+                {
+                    AddGateAction(gateStudentActions, PowerPointScoreExplanation.DescribeSnapshotOrGateToken(token));
+                }
+                gateFailed = true;
                 System.Diagnostics.Debug.WriteLine($"[Grader] Task {projectId}-{taskId} FAILED due to logged destructive operation.");
                 if (projectId == 1 && taskId == 1)
                     Debug.WriteLine("[Task1-1] GradeTask: FAIL early exit (logged destructive operation)");
@@ -199,8 +224,13 @@ namespace MOS_PowerPoint_app
             PPGradingPerf.Log("GradeTask.HasLoggedDestructiveError", sw.ElapsedMilliseconds, $"P{projectId}-T{taskId}");
 
             sw.Restart();
-            if (FailsLogChecks(projectId, taskId, attemptNo))
+            var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "RibbonCommand" };
+            var disallowedOps = PPLogReader.CollectDisallowedOperationTypes(projectId, taskId, attemptNo, allowed);
+            if (disallowedOps.Count > 0)
             {
+                foreach (string opType in disallowedOps)
+                    AddGateAction(gateStudentActions, PowerPointScoreExplanation.DescribeOperationType(opType));
+                gateFailed = true;
                 if (projectId == 1 && taskId == 1)
                     Debug.WriteLine("[Task1-1] GradeTask: FAIL early exit (disallowed log operations)");
                 PPGradingPerf.Log("GradeTask.FailsLogChecks", sw.ElapsedMilliseconds, $"P{projectId}-T{taskId} failed");
@@ -245,8 +275,10 @@ namespace MOS_PowerPoint_app
                         foreach (var err in destructiveErrors)
                         {
                             System.Diagnostics.Debug.WriteLine($"[Validation] Project{projectId} Task{taskId}: {err}");
+                            AddGateAction(gateStudentActions, PowerPointScoreExplanation.DescribeSnapshotOrGateToken(err));
                         }
                         PPLogReader.AppendDestructiveErrors(projectId, taskId, attemptNo, destructiveErrors, variantSetNo);
+                        gateFailed = true;
                         if (projectId == 1 && taskId == 1)
                         {
                             Debug.WriteLine($"[Task1-1] GradeTask: FAIL early exit (snapshot errors={destructiveErrors.Count}, COM not run)");
@@ -281,6 +313,15 @@ namespace MOS_PowerPoint_app
             }
             PPGradingPerf.Log("GradeTask.total", swGradeTotal.ElapsedMilliseconds, $"P{projectId}-T{taskId} pass={comResult}");
             return comResult;
+        }
+
+        private static void AddGateAction(List<string> actions, string action)
+        {
+            if (actions == null || string.IsNullOrWhiteSpace(action))
+                return;
+            string line = action.Trim();
+            if (!actions.Contains(line))
+                actions.Add(line);
         }
 
         private static void LogTask1_1SnapshotContext(List<string> destructiveErrors)
@@ -431,20 +472,6 @@ namespace MOS_PowerPoint_app
                 default:
                     return false;
             }
-        }
-
-        private static bool FailsLogChecks(int projectId, int taskId, int attemptNo)
-        {
-            string logPath = PPLogReader.GetLogFilePath();
-            if (!File.Exists(logPath))
-                return false;
-
-            // [Op] は旧リボン上書きで RibbonCommand のみ出力。上書き廃止後は通常該当なし。将来 LogOperation を増やす場合は allowed を調整。
-            var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "RibbonCommand" };
-            if (PPLogReader.HasDisallowedOperations(projectId, taskId, attemptNo, allowed))
-                return true;
-            
-            return false;
         }
 
         public void Dispose()

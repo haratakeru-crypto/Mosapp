@@ -700,6 +700,44 @@ namespace Libraries
             return false;
         }
 
+        /// <summary>
+        /// 破壊的操作ログの当該行から差分トークンを取り出す（" | " 区切り、重複なし）。
+        /// </summary>
+        public static List<string> GetLoggedDestructiveErrorTokens(
+            int projectId, int taskId, int attemptNo, int variantSetNo = 0)
+        {
+            var result = new List<string>();
+            try
+            {
+                string path = GetDestructiveLogPath();
+                if (!File.Exists(path))
+                    return result;
+                string prefix = FormatDestructivePrefix(projectId, taskId, attemptNo, variantSetNo);
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (string line in File.ReadAllLines(path))
+                {
+                    if (line == null || !line.StartsWith(prefix, StringComparison.Ordinal))
+                        continue;
+                    string body = line.Substring(prefix.Length).Trim();
+                    if (string.IsNullOrEmpty(body))
+                        continue;
+                    foreach (string part in body.Split(new[] { " | " }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        string token = part.Trim();
+                        if (token.Length == 0)
+                            continue;
+                        if (seen.Add(token))
+                            result.Add(token);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("[PPLogReader] GetLoggedDestructiveErrorTokens: " + ex.Message);
+            }
+            return result;
+        }
+
         /// <summary>破壊的操作ログへ追記（Word の AppendDestructiveErrors 相当）。</summary>
         public static void AppendDestructiveErrors(
             int projectId, int taskId, int attemptNo, IList<string> errors, int variantSetNo = 0)
@@ -1121,17 +1159,27 @@ namespace Libraries
 
         public static bool HasDisallowedOperations(int projectId, int taskId, int attemptNo, HashSet<string> allowedOperationTypes)
         {
+            return CollectDisallowedOperationTypes(projectId, taskId, attemptNo, allowedOperationTypes).Count > 0;
+        }
+
+        /// <summary>許可外の操作タイプを重複なく列挙する。</summary>
+        public static List<string> CollectDisallowedOperationTypes(
+            int projectId, int taskId, int attemptNo, HashSet<string> allowedOperationTypes)
+        {
+            var result = new List<string>();
             if (allowedOperationTypes == null)
-                return false;
+                return result;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var ops = GetOperationsForTask(projectId, taskId, attemptNo);
             foreach (string opLine in ops)
             {
                 string type = GetOperationType(opLine);
                 if (string.IsNullOrEmpty(type)) continue;
-                if (!allowedOperationTypes.Contains(type))
-                    return true;
+                if (allowedOperationTypes.Contains(type)) continue;
+                if (seen.Add(type))
+                    result.Add(type);
             }
-            return false;
+            return result;
         }
 
         /// <summary>

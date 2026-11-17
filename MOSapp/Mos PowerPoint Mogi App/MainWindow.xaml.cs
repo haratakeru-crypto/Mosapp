@@ -221,31 +221,23 @@ namespace MOS_PowerPoint_app
         }
 
         /// <summary>
-        /// 採点ログ起点の結果画面を終了するとき: PP を閉じ、AppBar を閉じ、メイン（採点ログ）へ戻る。
+        /// 採点ログ起点の結果画面終了時の追加フック（本体は ResultWindow.PerformExitCleanup）。
         /// </summary>
         private void ExitFromScoringLogResult()
         {
+            // ResultWindow 側で skip-Quit / ClearExamSession / AppBar 片付けを行う。
+            // ここでは参照だけ落とす。
             try
             {
-                PowerPointApplicationManager.ClosePowerPointApplicationForAppExit();
+                if (_appBarWindow != null)
+                {
+                    try { _appBarWindow.SetFromResultWindow(false); } catch { /* ignore */ }
+                    try { _appBarWindow.SetResultWindow(null); } catch { /* ignore */ }
+                }
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine("[ExitFromScoringLogResult] ClosePowerPoint: " + ex.Message);
-            }
-
-            var bar = _appBarWindow;
-            if (bar != null)
-            {
-                try { bar.SetFromResultWindow(false); } catch { /* ignore */ }
-                try { bar.SetResultWindow(null); } catch { /* ignore */ }
-                try { bar.Close(); } catch { /* ignore */ }
-                // OnAppBarWindowClosed で MainWindow 再表示
-            }
-            else
-            {
-                Show();
-                Activate();
+                System.Diagnostics.Debug.WriteLine("[ExitFromScoringLogResult] " + ex.Message);
             }
         }
 
@@ -260,6 +252,13 @@ namespace MOS_PowerPoint_app
         {
             if (entry == null || projectId <= 0 || taskId <= 0)
                 return;
+
+            if (_viewModel != null && !_viewModel.WaitForPowerPointShutdownToCompleteBeforeOpeningProject())
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[MainWindow] NavigateFromScoringLogResult blocked by PowerPoint shutdown gate");
+                return;
+            }
 
             var appBar = EnsureAppBarForScoringLog(entry.GroupId, entry.IsVariantMode, projectId);
             if (appBar == null)
@@ -300,7 +299,7 @@ namespace MOS_PowerPoint_app
                 isVariantMode: isVariantMode,
                 viewModel: _viewModel);
             _appBarWindow.Closed += OnAppBarWindowClosed;
-            try { oldAppBar?.Close(); } catch { /* ignore */ }
+            try { oldAppBar?.CloseReplacingWithNewAppBar(); } catch { /* ignore */ }
             return _appBarWindow;
         }
 
@@ -386,7 +385,7 @@ namespace MOS_PowerPoint_app
                 var oldAppBar = _appBarWindow;
                 _appBarWindow = new Views.UiTestAppBarWindow(project.ProjectId, project.GroupId, _viewModel.ShowScoreButton, false, () => _viewModel.ScoreCommand.Execute(null), _viewModel.IsVariantMode, _viewModel);
                 _appBarWindow.Closed += OnAppBarWindowClosed;
-                oldAppBar?.Close();
+                try { oldAppBar?.CloseReplacingWithNewAppBar(); } catch { /* ignore */ }
             }
             if (_appBarWindow != null)
             {
@@ -413,13 +412,14 @@ namespace MOS_PowerPoint_app
 
         private void OnShowMainWindowRequested(object sender, EventArgs e)
         {
+            _viewModel?.EnableProjectSelection();
             this.Show();
             this.Activate();
         }
 
         private void OnExamEnded(object sender, EventArgs e)
         {
-            _appBarWindow = null;
+            // AppBar は自身の ExamEnded 購読で Close する。参照クリアは Closed で行う。
         }
 
         private void OnScoreCompleted(object sender, EventArgs e)

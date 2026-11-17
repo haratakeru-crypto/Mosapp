@@ -15,6 +15,7 @@ namespace Libraries
         private static readonly Dictionary<string, bool> TaskResults = new Dictionary<string, bool>(StringComparer.Ordinal);
         private static readonly Dictionary<string, string> TaskFailReasons = new Dictionary<string, string>(StringComparer.Ordinal);
         private static readonly Dictionary<string, bool> InitialTaskResults = new Dictionary<string, bool>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, string> InitialTaskFailReasons = new Dictionary<string, string>(StringComparer.Ordinal);
 
         private static string MakeKey(int groupId, int projectId, int taskNumber, int variantSetNo)
         {
@@ -83,6 +84,7 @@ namespace Libraries
                 RemoveKeysMatching(TaskResults, groupId, variantSetNo);
                 RemoveKeysMatching(TaskFailReasons, groupId, variantSetNo);
                 RemoveKeysMatching(InitialTaskResults, groupId, variantSetNo);
+                RemoveKeysMatching(InitialTaskFailReasons, groupId, variantSetNo);
             }
         }
 
@@ -101,6 +103,19 @@ namespace Libraries
 
                 foreach (var kv in TaskResults.Where(k => MatchesScope(k.Key, groupId, variantSetNo)))
                     InitialTaskResults[kv.Key] = kv.Value;
+                foreach (var kv in TaskFailReasons.Where(k => MatchesScope(k.Key, groupId, variantSetNo)))
+                    InitialTaskFailReasons[kv.Key] = kv.Value;
+            }
+        }
+
+        public static string GetInitialFailReason(int groupId, int projectId, int taskNumber, int variantSetNo = 0)
+        {
+            var key = MakeKey(groupId, projectId, taskNumber, variantSetNo);
+            lock (Sync)
+            {
+                if (InitialTaskFailReasons.TryGetValue(key, out string reason))
+                    return reason ?? "";
+                return "";
             }
         }
 
@@ -112,6 +127,17 @@ namespace Libraries
             {
                 TaskResults[key] = isPassed;
                 TaskFailReasons[key] = isPassed ? "" : (failReason ?? "");
+            }
+        }
+
+        public static string GetFailReason(int groupId, int projectId, int taskNumber, int variantSetNo = 0)
+        {
+            var key = MakeKey(groupId, projectId, taskNumber, variantSetNo);
+            lock (Sync)
+            {
+                if (TaskFailReasons.TryGetValue(key, out string reason))
+                    return reason ?? "";
+                return "";
             }
         }
 
