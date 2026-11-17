@@ -122,7 +122,11 @@ namespace MOS_Word_app
                 foreach (int projectId in projectIdsToScore)
                 {
                     var tasks = VariantProblemWorkbook.GetTasks(projectId);
-                    ReportProgress(progress, $"プロジェクト {projectId} を採点中", completed, projectIdsToScore.Count);
+                    ReportProgress(
+                        progress,
+                        $"プロジェクト{projectId}を採点中（{completed + 1}/{projectIdsToScore.Count}）",
+                        completed,
+                        projectIdsToScore.Count);
 
                     try
                     {
@@ -148,7 +152,7 @@ namespace MOS_Word_app
                         completed++;
                         ReportProgress(
                             progress,
-                            $"プロジェクト {projectId} の採点が完了しました",
+                            FormatProjectScoredProgress(projectId, completed, projectIdsToScore.Count),
                             completed,
                             projectIdsToScore.Count);
                     }
@@ -503,6 +507,13 @@ namespace MOS_Word_app
             {
                 Debug.WriteLine($"[WordVariantScoring] CloseOpenDocuments: {ex.Message}");
             }
+        }
+
+        private static string FormatProjectScoredProgress(int projectId, int completed, int total)
+        {
+            if (completed >= total && total > 0)
+                return $"採点が完了しました（{completed}/{total}）";
+            return $"プロジェクト{projectId}を採点しました（{completed}/{total}）";
         }
 
         private static void ReportProgress(Action<string, int, int> progress, string message, int completed, int total)

@@ -26,6 +26,8 @@ namespace MOS_Word_app.Views
         private int _groupId;
         private bool _isWindowClosed;
         private bool _exitCleanupDone;
+        /// <summary>新規プロジェクト開始時など、結果を閉じるだけで試験掃除をしない。</summary>
+        private bool _suppressExitCleanup;
         private List<ResultProjectInfo> _allProjects;
         private bool _showingWrongOnly;
         private bool _seatChartSubmitStarted;
@@ -750,23 +752,61 @@ namespace MOS_Word_app.Views
             mainWindow.Activate();
         }
 
-        private void HideLeftoverExamWindows()
+        /// <summary>
+        /// 新規オープン前に結果だけ閉じる（Word Quit / AppBar Close / CurrentProject クリアはしない）。
+        /// </summary>
+        public void DismissWithoutExitCleanup()
+        {
+            _suppressExitCleanup = true;
+            _exitCleanupDone = true;
+            try { Close(); }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("[ResultWindow] DismissWithoutExitCleanup: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Excel CloseLeftoverExamWindows 相当。AppBar は Quit 抑制付きで Close し、差し替え／再利用に備える。
+        /// </summary>
+        private void CloseLeftoverExamWindowsSuppressQuit()
         {
             try
             {
-                foreach (Window window in Application.Current.Windows)
+                foreach (var appBar in Application.Current.Windows.OfType<UiTestAppBarWindow>().ToList())
                 {
-                    if (window == null || ReferenceEquals(window, this))
-                        continue;
-                    if (window is UiTestAppBarWindow || window is AppBarWindow || window is ReviewPageWindow)
+                    try { appBar.CloseReplacingWithNewAppBar(); }
+                    catch (Exception ex)
                     {
-                        try { window.Hide(); } catch { }
+                        System.Diagnostics.Debug.WriteLine(
+                            "[ResultWindow] Close UiTestAppBar: " + ex.Message);
+                    }
+                }
+
+                foreach (var appBar in Application.Current.Windows.OfType<AppBarWindow>().ToList())
+                {
+                    try { appBar.Close(); }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            "[ResultWindow] Close AppBar: " + ex.Message);
+                    }
+                }
+
+                foreach (var review in Application.Current.Windows.OfType<ReviewPageWindow>().ToList())
+                {
+                    try { review.Close(); }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            "[ResultWindow] Close Review: " + ex.Message);
                     }
                 }
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine("[ResultWindow] Error hiding leftover windows: " + ex.Message);
+                System.Diagnostics.Debug.WriteLine(
+                    "[ResultWindow] CloseLeftoverExamWindowsSuppressQuit: " + ex.Message);
             }
         }
 
@@ -777,7 +817,7 @@ namespace MOS_Word_app.Views
         }
 
         /// <summary>
-        /// 結果終了時の掃除（一度だけ）。Word 終了・Main 復帰・試験 UI の Hide。
+        /// 結果終了時の掃除（一度だけ）。ScoreAll 済みなら追加 Quit せず、Excel 同様に UI だけ戻す。
         /// </summary>
         private void PerformExitCleanup()
         {
@@ -785,9 +825,19 @@ namespace MOS_Word_app.Views
                 return;
             _exitCleanupDone = true;
 
+            if (_suppressExitCleanup)
+            {
+                WordLifecycleDiag.Log("ResultWindow.PerformExitCleanup", "suppressed");
+                return;
+            }
+
             try
             {
-                WordApplicationManager.CloseWordApplicationForAppExit();
+                // ScoreAll が PID を既に交換済みなら追加の強制終了はしない
+                if (WordApplicationManager.CurrentExamPid > 0)
+                    WordApplicationManager.BeginShutdownWordForEndExam("ResultExit");
+                else
+                    WordLifecycleDiag.Log("ResultWindow.PerformExitCleanup", "skip-Quit (no exam pid)");
             }
             catch (Exception ex)
             {
@@ -799,8 +849,12 @@ namespace MOS_Word_app.Views
                 var mainWindow = Application.Current.Windows.OfType<MOS_Word_app.MainWindow>().FirstOrDefault();
                 if (mainWindow == null)
                     mainWindow = new MOS_Word_app.MainWindow();
+
+                if (mainWindow.DataContext is MOS_Word_app.MainViewModel viewModel)
+                    viewModel.ClearExamSessionForResultExit();
+
                 RestoreProjectSelectionAsMainWindow(mainWindow);
-                HideLeftoverExamWindows();
+                CloseLeftoverExamWindowsSuppressQuit();
             }
             catch (Exception ex)
             {

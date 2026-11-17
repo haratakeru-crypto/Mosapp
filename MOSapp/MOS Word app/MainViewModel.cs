@@ -7,6 +7,7 @@ using System.Linq;
 using System.Text;
 using System.Windows;
 using System.Windows.Input;
+using System.Windows.Threading;
 using System.Reflection;
 using WordApp = Microsoft.Office.Interop.Word.Application;
 using WordDoc = Microsoft.Office.Interop.Word.Document;
@@ -49,6 +50,8 @@ namespace MOS_Word_app
         private bool _isBulkResetInProgress;
         private TabTaskInfo _currentTabTask;
         private ProjectViewModel _currentProject;
+        private int _endExamShutdownStarted;
+        private bool _isShutdownWaitOverlayVisible;
 
         public MainViewModel()
         {
@@ -57,6 +60,7 @@ namespace MOS_Word_app
             OpenProjectCommand = new RelayCommand(p => ExecuteOpenProject(p, openAsVariant: false), _ => !_isOpeningProject && !_isBulkResetInProgress);
             OpenVariantProjectCommand = new RelayCommand(p => ExecuteOpenProject(p, openAsVariant: true), CanOpenVariantProject);
             TabSearchCommand = new RelayCommand(ExecuteTabSearch);
+            EndExamCommand = new RelayCommand(_ => ExecuteEndExam());
             TabTasks = new ObservableCollection<TabTaskInfo>();
         }
 
@@ -91,8 +95,23 @@ namespace MOS_Word_app
             }
         }
 
+        /// <summary>前試験の Word 終了待ちオーバーレイ（プロジェクト選択で連打したときのフィードバック）</summary>
+        public bool IsShutdownWaitOverlayVisible
+        {
+            get => _isShutdownWaitOverlayVisible;
+            set
+            {
+                if (_isShutdownWaitOverlayVisible == value)
+                    return;
+                _isShutdownWaitOverlayVisible = value;
+                OnPropertyChanged();
+            }
+        }
+
         public ICommand OpenProjectCommand { get; }
         public ICommand TabSearchCommand { get; }
+        /// <summary>試験終了（Excel EndExam 相当）。AppBar 閉じる／Alt+F4 から呼ぶ。</summary>
+        public ICommand EndExamCommand { get; }
 
         public bool IsBulkResetInProgress => _isBulkResetInProgress;
 
@@ -199,10 +218,8 @@ namespace MOS_Word_app
 
         public event EventHandler ShowAppBarRequested;
         public event EventHandler HideMainWindowRequested;
-#pragma warning disable 67 // イベントは MainWindow で購読されるため警告を抑制
         public event EventHandler ShowMainWindowRequested;
         public event EventHandler ExamEnded;
-#pragma warning restore 67
 
         private void LoadProjects()
         {
@@ -385,14 +402,106 @@ namespace MOS_Word_app
             CommandManager.InvalidateRequerySuggested();
         }
 
+        /// <summary>
+        /// Excel ExecuteEndExam 相当。UI を先に戻し、Word 終了は STA 裏スレッド。
+        /// </summary>
+        private void ExecuteEndExam()
+        {
+            if (Interlocked.CompareExchange(ref _endExamShutdownStarted, 1, 0) != 0)
+            {
+                System.Diagnostics.Debug.WriteLine("[ExecuteEndExam] duplicate call ignored");
+                WordLifecycleDiag.Log("EndExam", "duplicate-ignored");
+                return;
+            }
+
+            try { Views.WordStartupInputGate.End(); } catch { /* ignore */ }
+            RequestCloseAnswerGuide();
+
+            CurrentProject = null;
+            IsVariantMode = false;
+            NotifyAnswerGuideStateChanged();
+            ResultMessage = "試験を終了しました。";
+            WordLifecycleDiag.Log(
+                "EndExam",
+                $"begin-ui knownPid={WordApplicationManager.CurrentExamPid} gen={WordApplicationManager.CurrentSessionGeneration}");
+
+            // Word 終了は Closing 外の STA スレッド。開始時点 PID／世代だけを対象にする。
+            WordApplicationManager.BeginShutdownWordForEndExam("EndExam");
+
+            ExamEnded?.Invoke(this, EventArgs.Empty);
+            ShowMainWindowRequested?.Invoke(this, EventArgs.Empty);
+            EnableProjectSelection();
+            WordLifecycleDiag.Log("EndExam", "ui-returned");
+        }
+
         private void ExecuteOpenProject(object parameter)
         {
             ExecuteOpenProject(parameter, openAsVariant: false);
         }
 
         /// <summary>
+        /// 前試験の Word 終了が完了するまで待つ。Excel WaitForExcelShutdownToCompleteBeforeOpeningProject 相当。
+        /// 400ms 超えたらオーバーレイを出し、タイムアウト時は ResultMessage を設定して false。
+        /// </summary>
+        public bool WaitForWordShutdownToCompleteBeforeOpeningProject()
+        {
+            if (WordApplicationManager.WaitForWordShutdownToCompleteBeforeOpening(0))
+                return true;
+
+            const int maxWaitMs = 12_000;
+            const int overlayDelayMs = 400;
+            var disp = System.Windows.Application.Current?.Dispatcher;
+            var sw = Stopwatch.StartNew();
+            var overlayShown = false;
+            try
+            {
+                while (sw.ElapsedMilliseconds < maxWaitMs)
+                {
+                    if (WordApplicationManager.WaitForWordShutdownToCompleteBeforeOpening(50))
+                        return true;
+
+                    if (!overlayShown && sw.ElapsedMilliseconds >= overlayDelayMs)
+                    {
+                        IsShutdownWaitOverlayVisible = true;
+                        overlayShown = true;
+                        disp?.Invoke(() => { }, DispatcherPriority.Loaded);
+                    }
+                    else
+                    {
+                        disp?.Invoke(() => { }, DispatcherPriority.Background);
+                    }
+                }
+
+                ResultMessage =
+                    "終了処理の完了に時間がかかっています。少し待ってから、もう一度開いてください。";
+                return false;
+            }
+            finally
+            {
+                IsShutdownWaitOverlayVisible = false;
+            }
+        }
+
+        /// <summary>
+        /// 結果画面を閉じたとき（Excel EnsureExitCleanup 相当）。Word Quit はしない。
+        /// </summary>
+        public void ClearExamSessionForResultExit()
+        {
+            try { Views.WordStartupInputGate.End(); } catch { /* ignore */ }
+            RequestCloseAnswerGuide();
+            CurrentProject = null;
+            IsVariantMode = false;
+            NotifyAnswerGuideStateChanged();
+            // 次のオープンで EndExam 可能にする
+            Interlocked.Exchange(ref _endExamShutdownStarted, 0);
+            EnableProjectSelection();
+            WordLifecycleDiag.Log("ClearExamSessionForResultExit", "ui-cleared");
+        }
+
+        /// <summary>
         /// 採点ログ等の結果画面が modeless で残っている場合に閉じる。
         /// プロジェクト選択から新規に開くときに前面に重ならないようにする。
+        /// Phase4: 退出掃除（Word Quit / AppBar Close）は走らせない。
         /// </summary>
         private static void CloseOpenResultWindows()
         {
@@ -406,7 +515,17 @@ namespace MOS_Word_app
                 {
                     foreach (var window in app.Windows.OfType<Views.ResultWindow>().ToList())
                     {
-                        try { window.Close(); } catch { /* ignore */ }
+                        try { window.DismissWithoutExitCleanup(); }
+                        catch
+                        {
+                            try { window.Close(); } catch { /* ignore */ }
+                        }
+                    }
+
+                    // 採点レビューが裏に残ると Closed で AppBar 再表示が走るため、先に外す
+                    foreach (var review in app.Windows.OfType<Views.ReviewPageWindow>().ToList())
+                    {
+                        try { review.Close(); } catch { /* ignore */ }
                     }
                 }
 
@@ -492,12 +611,26 @@ namespace MOS_Word_app
                     }
                 }
 
+                // Excel と同様: UI スレッドで終了ゲート待ち（400ms 超でオーバーレイ）
+                if (!WaitForWordShutdownToCompleteBeforeOpeningProject())
+                {
+                    EnableProjectSelection();
+                    WordLifecycleDiag.Log(
+                        "OpenProject",
+                        "blocked-by-shutdown-gate variant=" + openAsVariant
+                        + " P" + project.ProjectId);
+                    return;
+                }
+
                 Views.WordStartupInputGate.Begin();
 
                 string targetPath = NormalizeDocumentPath(project.FilePath);
                 bool switchingProject = CurrentProject != null
                     && !string.Equals(NormalizeDocumentPath(CurrentProject.FilePath), targetPath, StringComparison.OrdinalIgnoreCase);
                 var dispatcher = System.Windows.Application.Current?.Dispatcher;
+
+                // 前回 EndExam の終了フラグをリセット（Excel と同様、新規オープンで再終了可能にする）
+                Interlocked.Exchange(ref _endExamShutdownStarted, 0);
 
                 // アドイン待ちは画面スレッドの外で行い、準備中ダイアログを描けるようにする。
                 System.Threading.Tasks.Task.Run(() =>
@@ -533,9 +666,15 @@ namespace MOS_Word_app
                             ResultMessage = errorMessage != null
                                 ? $"エラー: ファイルを開けませんでした: {errorMessage}"
                                 : $"エラー: Wordファイルを開けませんでした: {Path.GetFileName(project.FilePath)}";
+                            WordLifecycleDiag.Log(
+                                "OpenProject.UI",
+                                $"failed variant={openAsVariant} P{project.ProjectId}");
                             return;
                         }
 
+                        WordLifecycleDiag.Log(
+                            "OpenProject.UI",
+                            $"opened variant={openAsVariant} P{project.ProjectId} file={Path.GetFileName(project.FilePath)}");
                         IsVariantMode = openAsVariant;
                         CurrentProject = project;
                         NotifyAnswerGuideStateChanged();

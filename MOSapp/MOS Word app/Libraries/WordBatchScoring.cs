@@ -108,7 +108,11 @@ namespace Libraries
                 {
                     int taskCount = project.Tasks?.Count ?? 0;
                     System.Diagnostics.Debug.WriteLine($"[WordBatchScoring] Scoring project {project.ProjectId} ({taskCount} tasks)");
-                    ReportProgress(progress, $"プロジェクト {project.ProjectId} を採点中", completedProjects, projectsToScore.Count);
+                    ReportProgress(
+                        progress,
+                        $"プロジェクト{project.ProjectId}を採点中（{completedProjects + 1}/{projectsToScore.Count}）",
+                        completedProjects,
+                        projectsToScore.Count);
                     var projectSw = Stopwatch.StartNew();
 
                     try
@@ -181,7 +185,7 @@ namespace Libraries
                             $"P{project.ProjectId}");
                         ReportProgress(
                             progress,
-                            $"プロジェクト {project.ProjectId} の採点が完了しました",
+                            FormatProjectScoredProgress(project.ProjectId, completedProjects, projectsToScore.Count),
                             completedProjects,
                             projectsToScore.Count);
                     }
@@ -204,6 +208,13 @@ namespace Libraries
             }
 
             System.Diagnostics.Debug.WriteLine($"[WordBatchScoring] Done scoring group {groupId}");
+        }
+
+        private static string FormatProjectScoredProgress(int projectId, int completed, int total)
+        {
+            if (completed >= total && total > 0)
+                return $"採点が完了しました（{completed}/{total}）";
+            return $"プロジェクト{projectId}を採点しました（{completed}/{total}）";
         }
 
         private static void ReportProgress(Action<string, int, int> progress, string message, int completed, int total)

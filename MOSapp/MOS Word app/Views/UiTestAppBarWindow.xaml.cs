@@ -123,13 +123,18 @@ namespace MOS_Word_app.Views
         private bool _answerGuideUserDismissed;
         private bool _suppressAnswerGuideDismissTracking;
         private bool _officeExitCleanupDone;
+        /// <summary>AppBar 差し替えクローズ時は true。このとき Word を Quit しない／EndExam しない。</summary>
+        private bool _suppressWordQuitOnClose;
+        /// <summary>Excel と同様、EndExam 相当を一度だけ走らせる。</summary>
+        private bool _examEndCleanupDone;
+        private bool _isClosing;
         private readonly MainViewModel _viewModel;
 
         public int CurrentProjectId => _currentProjectId;
         public int CurrentGroupId => _groupId;
         public bool IsVariantMode => _isVariantMode;
 
-        private readonly bool _isVariantMode;
+        private bool _isVariantMode;
         
         public UiTestAppBarWindow(int projectId = 1, int groupId = 1, bool showScoreButton = false, bool showPauseButton = false, bool isVariantMode = false, MainViewModel viewModel = null)
         {
@@ -143,6 +148,7 @@ namespace MOS_Word_app.Views
                 DataContext = _viewModel;
                 _viewModel.CloseAnswerGuideRequested += OnCloseAnswerGuideRequested;
                 _viewModel.PropertyChanged += OnViewModelPropertyChanged;
+                _viewModel.ExamEnded += OnExamEnded;
             }
             var scoreBtn = FindName("ScoreButton") as System.Windows.Controls.Button;
             if (scoreBtn != null)
@@ -189,6 +195,89 @@ namespace MOS_Word_app.Views
         public void ApplyExamWindowLayout()
         {
             SetWindowPosition();
+        }
+
+        /// <summary>
+        /// Excel SuspendChromeWhileHidden 相当。採点／結果表示中に AppBar を即隠し、タイマーも止める。
+        /// </summary>
+        public void SuspendChromeWhileHidden()
+        {
+            try { _timer?.Stop(); } catch { /* ignore */ }
+            try { _projectTimer?.Stop(); } catch { /* ignore */ }
+            try
+            {
+                if (IsLoaded && IsVisible)
+                    Hide();
+            }
+            catch (InvalidOperationException)
+            {
+                // already closing/closed
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[UiTestAppBarWindow] SuspendChromeWhileHidden: " + ex.Message);
+            }
+        }
+
+        /// <summary>Suspend 後の再表示でタイマーを戻す。</summary>
+        public void ResumeChromeTimers()
+        {
+            if (_isClosing || _isClosed)
+                return;
+            try
+            {
+                if (!MOS_Word_app.MainWindow.IsTimerDisabled)
+                    _timer?.Start();
+                _projectTimer?.Start();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[UiTestAppBarWindow] ResumeChromeTimers: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Excel と同様、既存 AppBar を作り直さず教材／類題・プロジェクトを切り替える。
+        /// </summary>
+        public void BindToExamSession(int projectId, int groupId, bool isVariantMode, bool showScoreButton = false)
+        {
+            WordLifecycleDiag.Log(
+                "AppBar.BindToExamSession",
+                $"from P{_currentProjectId} variant={_isVariantMode} -> P{projectId} variant={isVariantMode} g={groupId}");
+
+            _currentProjectId = projectId;
+            _groupId = groupId;
+            _isVariantMode = isVariantMode;
+            _currentTaskId = 1;
+
+            ClearReturnToResultMode();
+            _initialWrongTaskKeys.Clear();
+            _retryTaskKeys.Clear();
+            _preparedRetryTaskKeys.Clear();
+            _lastTaskStartKey = null;
+
+            _suppressWordQuitOnClose = false;
+            _examEndCleanupDone = false;
+            _officeExitCleanupDone = false;
+            _isClosing = false;
+            _isScoreResultOpen = false;
+            _nextProjectPendingAfterScoreResult = false;
+
+            var scoreBtn = FindName("ScoreButton") as System.Windows.Controls.Button;
+            if (scoreBtn != null)
+                scoreBtn.Visibility = showScoreButton ? Visibility.Visible : Visibility.Collapsed;
+
+            LoadTasks();
+            UpdateTaskDisplay();
+            try { UpdateTaskButtons(); } catch { /* ignore */ }
+            try { UpdateButtonTexts(); } catch { /* ignore */ }
+            try { ApplyNavigationLockState(); } catch { /* ignore */ }
+
+            _projectStartTime = DateTime.Now;
+            BeginProjectWorkSession();
+            ResumeChromeTimers();
         }
 
         private void AdjustScreenButton_Click(object sender, RoutedEventArgs e)
@@ -794,43 +883,160 @@ namespace MOS_Word_app.Views
         
         private void CloseButton_Click(object sender, RoutedEventArgs e)
         {
-            if (_isScoreResultOpen || _isScoring)
+            if (_isScoreResultOpen || _isScoring || _isClosing || _isClosed)
                 return;
             if (_viewModel?.IsBulkResetInProgress == true)
                 return;
-            CloseAnswerGuide();
-            var owner = Application.Current.MainWindow;
-            var result = owner != null
-                ? MessageBox.Show(owner, "アプリ自体を終了します。本当にいいですか？", "確認", MessageBoxButton.YesNo, MessageBoxImage.Question)
-                : MessageBox.Show("アプリ自体を終了します。本当にいいですか？", "確認", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            try { CloseAnswerGuide(); } catch { /* ignore */ }
+
+            // Excel と同様: 確認中にタイマーが進まないよう先に止める
+            bool timerWasEnabled = _timer != null && _timer.IsEnabled;
+            if (timerWasEnabled)
+                _timer.Stop();
+
+            // Hidden の MainWindow を Owner にするとフォーカス／再入で壊れやすい
+            var result = MessageBox.Show(
+                this,
+                "アプリ自体を終了します。本当にいいですか？",
+                "確認",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
             if (result != MessageBoxResult.Yes)
+            {
+                if (timerWasEnabled)
+                    _timer?.Start();
                 return;
-            // Word 終了は Closing → PerformOfficeExitCleanup
-            this.Close();
+            }
+
+            // 確認後は先にバーを消し、EndExam → ExamEnded で遅延 Close
+            SuspendChromeWhileHidden();
+            RequestExamEndCleanup();
+        }
+
+        /// <summary>
+        /// 教材↔類題などで AppBar を作り直すとき用。Close しても Word は終了しない。
+        /// </summary>
+        public void CloseReplacingWithNewAppBar()
+        {
+            _suppressWordQuitOnClose = true;
+            _examEndCleanupDone = true;
+            WordLifecycleDiag.Log(
+                "AppBar.CloseReplacingWithNewAppBar",
+                $"P{_currentProjectId} variant={_isVariantMode}");
+            Close();
+        }
+
+        private void OnExamEnded(object sender, EventArgs e)
+        {
+            try
+            {
+                _examEndCleanupDone = true;
+                _officeExitCleanupDone = true;
+                try { CloseAnswerGuide(); } catch { /* ignore */ }
+
+                // 体感用: Main 表示前に即 Hide（Excel に近い）。Close は再入回避のため遅延。
+                SuspendChromeWhileHidden();
+
+                // Alt+F4 の Closing 中に EndExam した場合は既に閉じ処理中なので再 Close しない
+                if (_isClosing || _isClosed)
+                {
+                    WordLifecycleDiag.Log("AppBar.OnExamEnded", "skip-Close (already closing)");
+                    return;
+                }
+
+                WordLifecycleDiag.Log("AppBar.OnExamEnded", "Hide-done Close-scheduled");
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    try
+                    {
+                        if (_isClosed || _isClosing)
+                            return;
+                        Close();
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            "[UiTestAppBarWindow] OnExamEnded Close: " + ex);
+                        WordLifecycleDiag.Log(
+                            "AppBar.OnExamEnded",
+                            "close-error=" + ex.GetType().Name + ":" + ex.Message);
+                    }
+                }), DispatcherPriority.Background);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[UiTestAppBarWindow] OnExamEnded: " + ex);
+            }
         }
 
         protected override void OnClosing(CancelEventArgs e)
         {
-            PerformOfficeExitCleanup();
-            base.OnClosing(e);
-        }
-
-        /// <summary>Alt+F4 等でも Word を終了し、Hidden Main だけの残留を防ぐ。</summary>
-        private void PerformOfficeExitCleanup()
-        {
-            if (_officeExitCleanupDone)
-                return;
-            _officeExitCleanupDone = true;
+            _isClosing = true;
             try
             {
-                try { MOS_Word_app.Views.WordStartupInputGate.End(); } catch { /* ignore */ }
-                _timer?.Stop();
-                _projectTimer?.Stop();
-                SaveAllWordDocumentsAndQuitWord();
+                WordLifecycleDiag.Log(
+                    "AppBar.OnClosing",
+                    $"P{_currentProjectId} variant={_isVariantMode} cancel={e.Cancel} suppressQuit={_suppressWordQuitOnClose} examEndDone={_examEndCleanupDone}");
+                RequestExamEndCleanup();
+                try { _timer?.Stop(); } catch { /* ignore */ }
+                try { _projectTimer?.Stop(); } catch { /* ignore */ }
+                base.OnClosing(e);
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine("[UiTestAppBarWindow] PerformOfficeExitCleanup: " + ex.Message);
+                System.Diagnostics.Debug.WriteLine(
+                    "[UiTestAppBarWindow] OnClosing: " + ex);
+                WordLifecycleDiag.Log(
+                    "AppBar.OnClosing",
+                    "error=" + ex.GetType().Name + ":" + ex.Message);
+                try { base.OnClosing(e); } catch { /* ignore */ }
+            }
+        }
+
+        /// <summary>
+        /// Excel RequestExamEndCleanup 相当。Word Quit は ViewModel.EndExam の STA スレッドに委譲する。
+        /// </summary>
+        private void RequestExamEndCleanup()
+        {
+            if (_examEndCleanupDone)
+            {
+                WordLifecycleDiag.Log("AppBar.RequestExamEndCleanup", "skipped-already-done");
+                return;
+            }
+
+            if (_suppressWordQuitOnClose)
+            {
+                _examEndCleanupDone = true;
+                _officeExitCleanupDone = true;
+                WordLifecycleDiag.Log(
+                    "AppBar.RequestExamEndCleanup",
+                    "skipped (replace) P" + _currentProjectId);
+                return;
+            }
+
+            bool examStillActive = _viewModel != null && _viewModel.CurrentProject != null;
+            if (!examStillActive)
+            {
+                _examEndCleanupDone = true;
+                _officeExitCleanupDone = true;
+                WordLifecycleDiag.Log("AppBar.RequestExamEndCleanup", "skipped (no active exam)");
+                return;
+            }
+
+            _examEndCleanupDone = true;
+            _officeExitCleanupDone = true;
+            WordLifecycleDiag.Log(
+                "AppBar.RequestExamEndCleanup",
+                $"EndExam P{_currentProjectId} variant={_isVariantMode}");
+            try
+            {
+                _viewModel.EndExamCommand?.Execute(null);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("[UiTestAppBarWindow] RequestExamEndCleanup: " + ex.Message);
+                WordLifecycleDiag.Log("AppBar.RequestExamEndCleanup", "error=" + ex.Message);
             }
         }
         
@@ -872,8 +1078,23 @@ namespace MOS_Word_app.Views
                 reviewWindow.OnNavigateToTask = NavigateToTask;
                 reviewWindow.Closed += (s, args) =>
                 {
-                    if (_isClosed)
+                    if (_isClosed || _isClosing)
                         return;
+                    // 一括採点の結果画面がある／これから開く場合は AppBar を戻さない
+                    // （戻すと Word 再オープンが類題開始と競合する）
+                    try
+                    {
+                        if (Application.Current != null
+                            && Application.Current.Windows.OfType<ResultWindow>().Any())
+                        {
+                            WordLifecycleDiag.Log(
+                                "AppBar.ReviewClosed",
+                                "skip-reopen (result present)");
+                            return;
+                        }
+                    }
+                    catch { /* ignore */ }
+
                     Show();
                     ReopenCurrentProjectDocumentIfWordEmpty();
                 };
@@ -1068,6 +1289,14 @@ namespace MOS_Word_app.Views
         {
             System.Diagnostics.Debug.WriteLine($"NavigateToTask called in main window: ProjectId={projectId}, TaskId={taskId}");
             ScoreResultWindow.TryBringOpenToFront();
+
+            // Excel NavigateToTask と同様: 前の終了（採点／結果に戻る）が終わるまで開かない
+            if (_viewModel != null && !_viewModel.WaitForWordShutdownToCompleteBeforeOpeningProject())
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[UiTestAppBarWindow] NavigateToTask blocked by Word shutdown gate");
+                return;
+            }
             
             try
             {
@@ -2895,64 +3124,122 @@ namespace MOS_Word_app.Views
         }
         
         /// <summary>
-        /// すべてのWord文書を強制上書き保存し、Wordアプリケーションを終了する。
-        /// 試験バー「閉じる」クリック時に呼ばれる。
+        /// 文書を保存して Word 終了を開始する（Excel EndExam と同様、プロセス退出待ちは裏で行う）。
+        /// 試験バー「閉じる」／Alt+F4 から呼ばれる。
         /// </summary>
         private void SaveAllWordDocumentsAndQuitWord()
         {
+            WordLifecycleDiag.Log("SaveAllWordDocumentsAndQuitWord", "begin");
+            WordApp wordApp = null;
             try
             {
-                WordApp wordApp = null;
                 try
                 {
                     wordApp = (WordApp)Marshal.GetActiveObject("Word.Application");
                 }
-                catch
+                catch (Exception ex)
                 {
-                    System.Diagnostics.Debug.WriteLine("[SaveAllWordDocumentsAndQuitWord] Wordアプリケーションが見つかりません");
+                    System.Diagnostics.Debug.WriteLine(
+                        "[SaveAllWordDocumentsAndQuitWord] Wordアプリケーションが見つかりません: " + ex.Message);
+                    WordLifecycleDiag.Log("SaveAllWordDocumentsAndQuitWord", "no-rot");
                     return;
                 }
+
+                if (wordApp == null)
+                {
+                    WordLifecycleDiag.Log("SaveAllWordDocumentsAndQuitWord", "null-app");
+                    return;
+                }
+
+                int wordPid = WordApplicationManager.TryGetWordProcessId(wordApp);
+
                 try
                 {
-                    wordApp.DisplayAlerts = Microsoft.Office.Interop.Word.WdAlertLevel.wdAlertsNone; // 保存確認ダイアログを出さない
-                    for (int i = wordApp.Documents.Count; i >= 1; i--)
-                    {
-                        try
-                        {
-                            WordDoc doc = wordApp.Documents[i];
-                            if (doc.Saved == false)
-                            {
-                                doc.Save();
-                                System.Diagnostics.Debug.WriteLine($"[SaveAllWordDocumentsAndQuitWord] 保存しました: {doc.Name}");
-                            }
-                            Marshal.ReleaseComObject(doc);
-                        }
-                        catch (COMException comEx) when (comEx.HResult == unchecked((int)0x80010108))
-                        {
-                            break;
-                        }
-                        catch (Exception ex)
-                        {
-                            System.Diagnostics.Debug.WriteLine($"[SaveAllWordDocumentsAndQuitWord] 保存エラー: {ex.Message}");
-                        }
-                    }
-                    wordApp.Quit();
-                    Marshal.ReleaseComObject(wordApp);
+                    wordApp.DisplayAlerts = Microsoft.Office.Interop.Word.WdAlertLevel.wdAlertsNone;
                 }
                 catch (Exception ex)
                 {
-                    System.Diagnostics.Debug.WriteLine($"[SaveAllWordDocumentsAndQuitWord] Error: {ex.Message}");
+                    System.Diagnostics.Debug.WriteLine(
+                        "[SaveAllWordDocumentsAndQuitWord] DisplayAlerts: " + ex.Message);
+                }
+
+                int docCount = 0;
+                try { docCount = wordApp.Documents.Count; } catch { docCount = 0; }
+
+                for (int i = docCount; i >= 1; i--)
+                {
+                    WordDoc doc = null;
                     try
                     {
-                        if (wordApp != null)
-                            Marshal.ReleaseComObject(wordApp);
+                        doc = wordApp.Documents[i];
+                        if (doc == null)
+                            continue;
+                        if (doc.Saved == false)
+                        {
+                            doc.Save();
+                            System.Diagnostics.Debug.WriteLine(
+                                $"[SaveAllWordDocumentsAndQuitWord] 保存しました: {doc.Name}");
+                        }
                     }
-                    catch { }
+                    catch (COMException comEx) when (comEx.HResult == unchecked((int)0x80010108))
+                    {
+                        break;
+                    }
+                    catch (NullReferenceException nre)
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            "[SaveAllWordDocumentsAndQuitWord] 保存 NRE: " + nre.Message);
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            $"[SaveAllWordDocumentsAndQuitWord] 保存エラー: {ex.Message}");
+                    }
+                    finally
+                    {
+                        if (doc != null)
+                        {
+                            try { Marshal.ReleaseComObject(doc); } catch { /* ignore */ }
+                        }
+                    }
                 }
+
+                try { Marshal.ReleaseComObject(wordApp); } catch { /* ignore */ }
+                wordApp = null;
+                WordLifecycleDiag.Log(
+                    "SaveAllWordDocumentsAndQuitWord",
+                    "before BeginShutdown knownPid=" + wordPid);
+                // Phase3: 試験 PID／世代付き終了（新セッションを誤 Quit しない）
+                WordApplicationManager.BeginShutdownWordForEndExam("AppBarSaveQuit");
+                WordLifecycleDiag.Log("SaveAllWordDocumentsAndQuitWord", "BeginShutdown issued");
+            }
+            catch (NullReferenceException nre)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[SaveAllWordDocumentsAndQuitWord] NRE: " + nre);
+                WordLifecycleDiag.Log(
+                    "SaveAllWordDocumentsAndQuitWord",
+                    "nre=" + nre.Message);
+                try
+                {
+                    if (wordApp != null)
+                        Marshal.ReleaseComObject(wordApp);
+                }
+                catch { /* ignore */ }
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"[SaveAllWordDocumentsAndQuitWord] Error: {ex.Message}");
+                System.Diagnostics.Debug.WriteLine(
+                    "[SaveAllWordDocumentsAndQuitWord] Error: " + ex);
+                WordLifecycleDiag.Log(
+                    "SaveAllWordDocumentsAndQuitWord",
+                    "error=" + ex.GetType().Name + ":" + ex.Message);
+                try
+                {
+                    if (wordApp != null)
+                        Marshal.ReleaseComObject(wordApp);
+                }
+                catch { /* ignore */ }
             }
         }
 
@@ -3001,12 +3288,23 @@ namespace MOS_Word_app.Views
         }
 
         /// <summary>
-        /// 結果画面に戻る前に、開いている Word 文書を保存して閉じ、空の Word も終了する。
+        /// 結果画面に戻る前: 文書を保存クローズし、Word 終了は Excel BeginExcelShutdownForReview 相当で裏実行。
+        /// 再オープン時は NavigateToTask の Wait ゲートがガードする。
         /// </summary>
         private void CloseWordDocumentsBeforeReturnToResult()
         {
-            SaveAndCloseAllWordDocuments();
-            TryQuitWord();
+            try
+            {
+                SaveAndCloseAllWordDocuments();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[CloseWordDocumentsBeforeReturnToResult] save/close: " + ex.Message);
+            }
+
+            // 同期 TryQuitWord は UI を固め、かつ PID／世代付き終了と二重経路になるため使わない
+            WordApplicationManager.BeginShutdownWordForEndExam("ReturnToResult");
         }
 
         /// <summary>
@@ -3352,20 +3650,31 @@ namespace MOS_Word_app.Views
 
         private void ApplyNavigationLockState()
         {
-            bool scoringBusy = _isScoring || _isScoreResultOpen;
-            bool navigationEnabled = !scoringBusy && !(_viewModel?.IsNavigationLocked ?? false);
-            bool reviewAndEndEnabled = !scoringBusy && !(_viewModel?.IsBulkResetInProgress ?? false);
+            if (_isClosing || _isClosed)
+                return;
 
-            if (ReviewPageButton != null)
-                ReviewPageButton.IsEnabled = reviewAndEndEnabled;
-            if (ResetButton != null)
-                ResetButton.IsEnabled = navigationEnabled;
-            if (NextProjectButton != null)
-                NextProjectButton.IsEnabled = navigationEnabled;
-            if (CloseExamButton != null)
-                CloseExamButton.IsEnabled = reviewAndEndEnabled;
-            if (AnswerGuideButton != null)
-                AnswerGuideButton.IsEnabled = !scoringBusy;
+            try
+            {
+                bool scoringBusy = _isScoring || _isScoreResultOpen;
+                bool navigationEnabled = !scoringBusy && !(_viewModel?.IsNavigationLocked ?? false);
+                bool reviewAndEndEnabled = !scoringBusy && !(_viewModel?.IsBulkResetInProgress ?? false);
+
+                if (ReviewPageButton != null)
+                    ReviewPageButton.IsEnabled = reviewAndEndEnabled;
+                if (ResetButton != null)
+                    ResetButton.IsEnabled = navigationEnabled;
+                if (NextProjectButton != null)
+                    NextProjectButton.IsEnabled = navigationEnabled;
+                if (CloseExamButton != null)
+                    CloseExamButton.IsEnabled = reviewAndEndEnabled;
+                if (AnswerGuideButton != null)
+                    AnswerGuideButton.IsEnabled = !scoringBusy;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[UiTestAppBarWindow] ApplyNavigationLockState: " + ex.Message);
+            }
         }
 
         protected override void OnClosed(EventArgs e)
@@ -3378,6 +3687,7 @@ namespace MOS_Word_app.Views
             {
                 _viewModel.CloseAnswerGuideRequested -= OnCloseAnswerGuideRequested;
                 _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+                _viewModel.ExamEnded -= OnExamEnded;
             }
             base.OnClosed(e);
         }
