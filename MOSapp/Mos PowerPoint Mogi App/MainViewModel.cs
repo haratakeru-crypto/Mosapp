@@ -364,6 +364,9 @@ namespace MOS_PowerPoint_app
             try { Views.PowerPointStartupInputGate.End(); } catch { /* ignore */ }
             RequestCloseAnswerGuide();
 
+            // STA Quit 開始前に隠し、閉じる直後の白紙表示を抑える。
+            try { PowerPointApplicationManager.TryHideActivePowerPointApplication(); } catch { /* ignore */ }
+
             CurrentProject = null;
             IsVariantMode = false;
             NotifyAnswerGuideStateChanged();

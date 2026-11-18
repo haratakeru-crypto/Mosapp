@@ -87,6 +87,38 @@ namespace Libraries
         }
 
         /// <summary>
+        /// 終了処理開始前に PowerPoint を隠す（閉じる直後の白紙フラッシュ抑制）。
+        /// </summary>
+        public static void TryHideActivePowerPointApplication()
+        {
+            try
+            {
+                lock (PowerPointCheckerCommon.PowerPointComInteropSync)
+                {
+                    PowerPointApp app = TryGetActivePowerPointApplication();
+                    if (app == null)
+                        return;
+                    try
+                    {
+                        app.Visible = Microsoft.Office.Core.MsoTriState.msoFalse;
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine("[TryHideActivePowerPointApplication] " + ex.Message);
+                    }
+                    finally
+                    {
+                        try { Marshal.ReleaseComObject(app); } catch { /* ignore */ }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine("[TryHideActivePowerPointApplication] " + ex.Message);
+            }
+        }
+
+        /// <summary>
         /// 試験終了／一括採点後（Word BeginShutdownWordForEndExam 相当）: STA で保存→Quit→退出待ち。UI は待たない。
         /// 開始時点の試験 PID／世代だけを対象にし、新規オープンした PowerPoint は Quit しない。
         /// ScoreAll と EndExam の二重起動は進行中 Task に合流する。
@@ -295,6 +327,13 @@ namespace Libraries
                     int pid = knownExamPid;
                     try
                     {
+                        // Quit 前後に白紙ウィンドウが見えないよう先に隠す（閉じる／一括採点共通）。
+                        try
+                        {
+                            app.Visible = Microsoft.Office.Core.MsoTriState.msoFalse;
+                        }
+                        catch { /* ignore */ }
+
                         try
                         {
                             app.DisplayAlerts =
@@ -303,6 +342,15 @@ namespace Libraries
                         catch { /* ignore */ }
 
                         CloseOpenPresentationsSafe(app, ctx);
+
+                        // 最後のファイルを閉じた直後に出る未保存の白紙を追加で閉じる。
+                        for (int pass = 0; pass < 3; pass++)
+                        {
+                            CloseUnsavedBlankPresentations(app, ctx);
+                            if (GetPresentationCountSafe(app) == 0)
+                                break;
+                            Thread.Sleep(150);
+                        }
 
                         try
                         {
@@ -389,6 +437,51 @@ namespace Libraries
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// パス無し／未保存の白紙プレゼンを閉じる（閉じる・一括採点後の残存対策）。
+        /// </summary>
+        private static void CloseUnsavedBlankPresentations(PowerPointApp pptApp, string ctx)
+        {
+            if (pptApp == null)
+                return;
+
+            int count = GetPresentationCountSafe(pptApp);
+            for (int i = count; i >= 1; i--)
+            {
+                PowerPointPresentation pres = null;
+                try
+                {
+                    pres = pptApp.Presentations[i];
+                    if (!IsUnsavedBlankPresentation(pres))
+                        continue;
+                    try { pres.Saved = Microsoft.Office.Core.MsoTriState.msoTrue; } catch { /* ignore */ }
+                    pres.Close();
+                    Debug.WriteLine($"[{ctx}] closed unsaved blank presentation index={i}");
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"[{ctx}] CloseUnsavedBlankPresentations: {ex.Message}");
+                }
+                finally
+                {
+                    if (pres != null)
+                    {
+                        try { Marshal.ReleaseComObject(pres); } catch { /* ignore */ }
+                    }
+                }
+            }
+        }
+
+        private static bool IsUnsavedBlankPresentation(PowerPointPresentation pres)
+        {
+            string fullName = null;
+            try { fullName = pres.FullName; } catch { /* ignore */ }
+            if (string.IsNullOrWhiteSpace(fullName))
+                return true;
+            return fullName.IndexOf("\\", StringComparison.Ordinal) < 0
+                && fullName.IndexOf("/", StringComparison.Ordinal) < 0;
         }
 
         private static void EnsureExamPidFromRotIfMissing()

@@ -3833,6 +3833,7 @@ namespace MOS_PowerPoint_app.Views
             catch { }
 
             // CloseAll〜非同期 Quit のあいだに白紙ウィンドウが見えないよう先に隠す。
+            PowerPointApplicationManager.TryHideActivePowerPointApplication();
             TryHidePowerPointApplication();
 
             try
