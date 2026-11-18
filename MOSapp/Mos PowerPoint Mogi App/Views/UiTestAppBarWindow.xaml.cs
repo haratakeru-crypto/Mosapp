@@ -125,12 +125,13 @@ namespace MOS_PowerPoint_app.Views
         private int _groupId = 1; // グループIDを保存
         private List<TaskInfo> _tasks;
         private ProjectData _projectData;
-        private readonly Dictionary<int, bool[]> _localCompletedStates = new Dictionary<int, bool[]>();
-        private readonly Dictionary<int, bool[]> _localFlaggedStates = new Dictionary<int, bool[]>();
+        private PowerPointTaskReviewScope CurrentReviewScope() =>
+            PowerPointTaskReviewScope.FromMode(_isVariantMode, PowerPointVariantScoring.DefaultVariantSetNo);
+
         private Dictionary<int, bool[]> _projectTaskCompletedStates =>
-            _isVariantMode ? PowerPointTaskReviewStateStore.Completed() : _localCompletedStates;
+            PowerPointTaskReviewStateStore.Completed(CurrentReviewScope());
         private Dictionary<int, bool[]> _projectTaskFlaggedStates =>
-            _isVariantMode ? PowerPointTaskReviewStateStore.Flagged() : _localFlaggedStates;
+            PowerPointTaskReviewStateStore.Flagged(CurrentReviewScope());
         private Dictionary<int, bool[]> _projectTaskViewedStates = new Dictionary<int, bool[]>(); // プロジェクトごとの閲覧状態（未読問題の追跡用）
         private DateTime _projectStartTime; // プロジェクト開始時刻
         private DispatcherTimer _projectTimer; // プロジェクト用タイマー（5分制限）
@@ -739,11 +740,11 @@ namespace MOS_PowerPoint_app.Views
                         _isVariantMode ? PowerPointVariantScoring.DefaultVariantSetNo : 0);
                 }
 
-                // 結果画面を作成（採点結果を渡す）
+                // 結果画面へは採点前スナップショットを渡す（解答済み／見直すを採点処理で壊さない）
                 var resultWindow = new ResultWindow(
-                    _projectTaskCompletedStates,
-                    _projectTaskFlaggedStates,
-                    _projectTaskViewedStates,
+                    completedSnapshot,
+                    flaggedSnapshot,
+                    PowerPointTaskReviewState.Clone(_projectTaskViewedStates),
                     _groupId,
                     allResults,
                     fromScoringLog: false,
@@ -1298,39 +1299,17 @@ namespace MOS_PowerPoint_app.Views
         }
         
         /// <summary>
-        /// 採点結果を結果画面用の解答済み状態に反映する（方式B: 採点で合格したタスクを〇で表示するため）
+        /// 以前は採点の正否で「解答済み」配列を上書きしていたが、
+        /// 解答済み＋✖の赤表示や自己判定列と衝突するため、ユーザーの解答済み／あとで見直すは維持する。
+        /// 〇／✖は ResultWindow の採点結果（allResults / ScoreResultStore）側で出す。
         /// </summary>
-        /// <param name="projectId">対象プロジェクトID</param>
-        /// <param name="taskResults">採点結果（TaskNumber は 1 始まり、IsPassed で合格/不合格）</param>
         public void ApplyScoreResults(int projectId, IEnumerable<MOS_PowerPoint_app.TaskResult> taskResults)
         {
             if (taskResults == null) return;
-            var list = taskResults.ToList();
-            if (list.Count == 0) return;
-            int arraySize = list.Max(t => t.TaskNumber);
-            if (arraySize < 1) return;
-            if (!_projectTaskCompletedStates.ContainsKey(projectId) || _projectTaskCompletedStates[projectId].Length < arraySize)
-            {
-                var newArray = new bool[arraySize];
-                if (_projectTaskCompletedStates.ContainsKey(projectId))
-                {
-                    var old = _projectTaskCompletedStates[projectId];
-                    Array.Copy(old, newArray, Math.Min(old.Length, arraySize));
-                }
-                _projectTaskCompletedStates[projectId] = newArray;
-            }
-            bool[] completedStates = _projectTaskCompletedStates[projectId];
-            foreach (var task in list)
-            {
-                int index = task.TaskNumber - 1;
-                if (index >= 0 && index < completedStates.Length)
-                {
-                    completedStates[index] = task.IsPassed;
-                }
-            }
-            if (_isVariantMode)
-                PowerPointTaskReviewStateStore.Persist();
-            System.Diagnostics.Debug.WriteLine($"[ApplyScoreResults] プロジェクト{projectId}: {list.Count(r => r.IsPassed)}/{list.Count} を解答済みに反映しました");
+            int passed = taskResults.Count(t => t != null && t.IsPassed);
+            int total = taskResults.Count();
+            System.Diagnostics.Debug.WriteLine(
+                $"[ApplyScoreResults] P{projectId}: 採点 {passed}/{total}（解答済み状態は上書きしない）");
         }
         
         private void ProjectTimer_Tick(object sender, EventArgs e)
@@ -3625,6 +3604,12 @@ namespace MOS_PowerPoint_app.Views
             _projectTimer?.Start();
         }
         
+        /// <summary>一括リセット後に、開いている AppBar の解答済み／見直す表示を Store に合わせて更新する。</summary>
+        public void RefreshTaskReviewDisplayAfterBulkReset()
+        {
+            UpdateTaskDisplay();
+        }
+
         private void FlagButton_Click(object sender, RoutedEventArgs e)
         {
             int minLength = Math.Max(_tasks != null ? _tasks.Count : 1, _currentTaskId);
@@ -3634,8 +3619,7 @@ namespace MOS_PowerPoint_app.Views
                 _currentProjectId,
                 _currentTaskId,
                 minLength);
-            if (_isVariantMode)
-                PowerPointTaskReviewStateStore.Persist();
+            PowerPointTaskReviewStateStore.Persist();
             UpdateTaskDisplay();
         }
         
@@ -3649,8 +3633,7 @@ namespace MOS_PowerPoint_app.Views
                 _currentProjectId,
                 _currentTaskId,
                 minLength);
-            if (_isVariantMode)
-                PowerPointTaskReviewStateStore.Persist();
+            PowerPointTaskReviewStateStore.Persist();
             UpdateTaskDisplay();
         }
         
@@ -3691,17 +3674,7 @@ namespace MOS_PowerPoint_app.Views
                     }
                     WriteCurrentTaskFile();
 
-                    if (_isVariantMode)
-                    {
-                        PowerPointTaskReviewStateStore.ClearProject(_currentProjectId);
-                    }
-                    else
-                    {
-                        int taskCount = _tasks != null ? _tasks.Count : 0;
-                        int arraySize = Math.Max(taskCount, 1);
-                        _localCompletedStates[_currentProjectId] = new bool[arraySize];
-                        _localFlaggedStates[_currentProjectId] = new bool[arraySize];
-                    }
+                    PowerPointTaskReviewStateStore.ClearProject(CurrentReviewScope(), _currentProjectId);
                     UpdateTaskDisplay();
                 }
             }

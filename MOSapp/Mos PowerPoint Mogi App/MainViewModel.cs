@@ -874,6 +874,16 @@ namespace MOS_PowerPoint_app
             if (scope == Libraries.PowerPointBulkResetScope.Textbook || scope == Libraries.PowerPointBulkResetScope.All)
             {
                 try { Libraries.PPLogReader.ClearTaskEvidence(); } catch { }
+                try { PowerPointTaskReviewStateStore.Clear(PowerPointTaskReviewScope.Textbook); } catch { }
+            }
+            if (scope == Libraries.PowerPointBulkResetScope.Variant || scope == Libraries.PowerPointBulkResetScope.All)
+            {
+                try
+                {
+                    PowerPointTaskReviewStateStore.Clear(
+                        PowerPointTaskReviewScope.Variant(Libraries.PowerPointBulkResetCoordinator.DefaultVariantSetNo));
+                }
+                catch { }
             }
 
             return Libraries.PowerPointBulkResetCoordinator.CopyTargets(targets, null);

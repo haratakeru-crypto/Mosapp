@@ -105,6 +105,14 @@ namespace MOS_PowerPoint_app
             try
             {
                 Libraries.PowerPointBulkResetResult result = _viewModel.RunBulkReset(scope);
+                try
+                {
+                    var appBar = System.Windows.Application.Current?.Windows
+                        .OfType<Views.UiTestAppBarWindow>()
+                        .FirstOrDefault();
+                    appBar?.RefreshTaskReviewDisplayAfterBulkReset();
+                }
+                catch { }
                 ShowBulkResetResult(scope, result);
                 _viewModel.ResultMessage = result.TotalFail == 0
                     ? "すべてリセットしました。"
@@ -427,17 +435,13 @@ namespace MOS_PowerPoint_app
             var results = _viewModel?.TaskResults;
             if (results == null || results.Count == 0)
                 return;
-            // 採点結果をアプリバーの解答済み状態に反映（結果画面で〇が正しく表示されるようにする）
-            if (_appBarWindow != null && _viewModel?.CurrentProject != null)
+            // その場採点オーバーレイを閉じる。解答済みはユーザー自己判定のため採点結果で上書きしない。
+            if (_appBarWindow != null)
             {
-                try
-                {
-                    _appBarWindow.CloseInstantScoringOverlay();
-                    _appBarWindow.ApplyScoreResults(_viewModel.CurrentProject.ProjectId, results);
-                }
+                try { _appBarWindow.CloseInstantScoringOverlay(); }
                 catch (Exception ex)
                 {
-                    System.Diagnostics.Debug.WriteLine($"[OnScoreCompleted] ApplyScoreResults error: {ex.Message}");
+                    System.Diagnostics.Debug.WriteLine($"[OnScoreCompleted] CloseInstantScoringOverlay: {ex.Message}");
                 }
             }
             if (_appBarWindow != null)
