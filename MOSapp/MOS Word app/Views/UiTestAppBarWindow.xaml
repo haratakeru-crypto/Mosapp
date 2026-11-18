@@ -226,7 +226,7 @@
                     </Grid.RowDefinitions>
                     
                     <!-- ナビゲーション -->
-                    <StackPanel Grid.Row="0" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,6" Name="TaskButtonsContainer">
+                    <StackPanel Grid.Row="0" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,20" Name="TaskButtonsContainer">
                         <Button Name="PreviousTaskButton" Width="96" Height="32" 
                                 Background="#D1D5DB" 
                                 BorderThickness="0"
@@ -381,27 +381,29 @@
                             BorderBrush="#E5E7EB" 
                             BorderThickness="1"
                             CornerRadius="8"
-                            Padding="16,12"
-                            Margin="0,0,0,4">
+                            Padding="28,20,28,18"
+                            Margin="0,0,0,20">
                         <Grid>
                             <Grid.RowDefinitions>
-                                <RowDefinition Height="*"/>
+                                <!-- 2行分を常に確保し、解答済み／終了ボタンの上下位置を固定する -->
+                                <RowDefinition Height="48"/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
 
-                            <!-- 上段: 指示テキスト（はみ出さないよう最大高さと省略を設定） -->
-                            <TextBlock Grid.Row="0"
-                                       Name="TaskDescriptionTextBlock" 
-                                       Text="シート[売上一覧]の印刷の向きを横向きに設定します。"
-                                       FontSize="16"
-                                       Foreground="#374151"
-                                       LineHeight="24"
-                                       TextWrapping="Wrap"
-                                       MaxHeight="72"
-                                       TextTrimming="CharacterEllipsis"/>
+                            <!-- 上段: 指示テキスト（省略せず、2行超のみ枠内スクロール） -->
+                            <ScrollViewer Grid.Row="0"
+                                          VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled">
+                                <TextBlock Name="TaskDescriptionTextBlock" 
+                                           Text="シート[売上一覧]の印刷の向きを横向きに設定します。"
+                                           FontSize="16"
+                                           Foreground="#374151"
+                                           LineHeight="24"
+                                           TextWrapping="Wrap"/>
+                            </ScrollViewer>
 
                             <!-- 下段: アクションボタン（中央寄せ） -->
-                            <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,8,0,0">
+                            <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,12,0,0">
                                 <Button Name="CompleteButton" Content="解答済みにする" 
                                         Background="Transparent"
                                         Foreground="#1E40AF" 
