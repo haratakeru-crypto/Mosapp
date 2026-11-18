@@ -459,6 +459,9 @@ namespace MOS_Word_app.Views
             }
         }
 
+        private const string BatchScoringWaitNotice =
+            "表示されているファイルは操作せず、そのままお待ちください。";
+
         private static ScoringProgressOverlay CreateScoringProgressOverlay()
         {
             var message = new TextBlock
@@ -468,23 +471,35 @@ namespace MOS_Word_app.Views
                 TextWrapping = TextWrapping.Wrap,
                 TextAlignment = TextAlignment.Center,
                 HorizontalAlignment = HorizontalAlignment.Center,
-                MaxWidth = 300,
+                MaxWidth = 320,
                 Margin = new Thickness(0, 0, 0, 12),
                 Foreground = new SolidColorBrush(Color.FromRgb(30, 64, 175))
             };
             var progress = new ProgressBar
             {
                 Height = 20,
-                Width = 300,
+                Width = 320,
                 IsIndeterminate = false,
                 Minimum = 0,
                 Maximum = 1,
                 Value = 0
             };
+            var waitNotice = new TextBlock
+            {
+                Text = BatchScoringWaitNotice,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                MaxWidth = 320,
+                Margin = new Thickness(0, 12, 0, 0),
+                Foreground = new SolidColorBrush(Color.FromRgb(31, 41, 55))
+            };
             var window = new Window
             {
                 Title = "採点中",
-                Width = 360,
+                Width = 380,
                 MinHeight = 140,
                 SizeToContent = SizeToContent.Height,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen,
@@ -500,7 +515,7 @@ namespace MOS_Word_app.Views
                     Margin = new Thickness(24),
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Children = { message, progress }
+                    Children = { message, progress, waitNotice }
                 }
             };
             return new ScoringProgressOverlay(window, message, progress);
@@ -640,41 +655,54 @@ namespace MOS_Word_app.Views
                 scoringOverlay.Window.Activate();
                 overlayKeepOnTopTimer = StartScoringOverlayKeepOnTopTimer(scoringOverlay.Window);
                 await System.Threading.Tasks.Task.Yield();
+
+                // 受講者の Word 操作・閉じを防ぐ（採点オーバーレイと併用、ダイアログは出さない）
+                WordStartupInputGate.BeginBatch();
                 
                 // 全プロジェクト一括採点（結果画面の 〇/✖ 表示用）
-                await System.Threading.Tasks.Task.Run(() =>
+                try
                 {
-                    if (_isVariantMode)
+                    await System.Threading.Tasks.Task.Run(() =>
                     {
-                        WordVariantScoring.ScoreAllProjects(
-                            _groupId,
-                            scoringProjectIds,
-                            (message, completed, total) =>
-                            {
-                                Dispatcher.BeginInvoke(new Action(() =>
+                        if (_isVariantMode)
+                        {
+                            WordVariantScoring.ScoreAllProjects(
+                                _groupId,
+                                scoringProjectIds,
+                                (message, completed, total) =>
                                 {
-                                    if (scoringOverlay?.Window == null || !scoringOverlay.Window.IsVisible)
-                                        return;
-                                    scoringOverlay.Update(message, completed, total);
-                                }));
-                            });
-                    }
-                    else
-                    {
-                        WordBatchScoring.ScoreAllProjects(
-                            _groupId,
-                            scoringProjectIds,
-                            (message, completed, total) =>
-                            {
-                                Dispatcher.BeginInvoke(new Action(() =>
+                                    Dispatcher.BeginInvoke(new Action(() =>
+                                    {
+                                        if (scoringOverlay?.Window == null || !scoringOverlay.Window.IsVisible)
+                                            return;
+                                        scoringOverlay.Update(message, completed, total);
+                                    }));
+                                });
+                        }
+                        else
+                        {
+                            WordBatchScoring.ScoreAllProjects(
+                                _groupId,
+                                scoringProjectIds,
+                                (message, completed, total) =>
                                 {
-                                    if (scoringOverlay?.Window == null || !scoringOverlay.Window.IsVisible)
-                                        return;
-                                    scoringOverlay.Update(message, completed, total);
-                                }));
-                            });
-                    }
-                });
+                                    Dispatcher.BeginInvoke(new Action(() =>
+                                    {
+                                        if (scoringOverlay?.Window == null || !scoringOverlay.Window.IsVisible)
+                                            return;
+                                        scoringOverlay.Update(message, completed, total);
+                                    }));
+                                });
+                        }
+                    });
+                }
+                finally
+                {
+                    // Quit 前に必ず入力を復旧する
+                    WordStartupInputGate.EndBatch();
+                    WordStartupInputGate.EnsureWordInputEnabled();
+                }
+
                 int resultVariantSetNo = _isVariantMode ? WordVariantScoring.DefaultVariantSetNo : 0;
                 ScoreResultStore.SnapshotGroup(_groupId, resultVariantSetNo);
                 try
@@ -762,6 +790,8 @@ namespace MOS_Word_app.Views
             }
             catch (Exception ex)
             {
+                try { WordStartupInputGate.EndBatch(); } catch { }
+                try { WordStartupInputGate.EnsureWordInputEnabled(); } catch { }
                 if (scoringOverlay != null)
                 {
                     overlayKeepOnTopTimer?.Stop();
@@ -846,6 +876,14 @@ namespace MOS_Word_app.Views
         /// </summary>
         private void BeginCloseWordApplicationAfterScoring()
         {
+            try
+            {
+                // Quit 前の保険。一括採点ゲートが残っていても Word を操作不能のままにしない。
+                WordStartupInputGate.EndBatch();
+                WordStartupInputGate.EnsureWordInputEnabled();
+            }
+            catch { }
+
             try
             {
                 System.Diagnostics.Debug.WriteLine(

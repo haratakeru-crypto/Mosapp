@@ -503,11 +503,17 @@ namespace MOS_PowerPoint_app.Views
             }
         }
 
-        private void BeginScoringSession()
+        /// <summary>
+        /// 採点セッション開始。hideExamChrome は一括採点〜結果表示のみ true（Excel/Word と同様）。
+        /// アプリバーのその場採点では false のまま AppBar を表示し続ける。
+        /// </summary>
+        private void BeginScoringSession(bool hideExamChrome = false)
         {
             _isScoring = true;
-            HideExamChromeForScoring();
-            System.Diagnostics.Debug.WriteLine("[UiTestAppBarWindow] BeginScoringSession");
+            if (hideExamChrome)
+                HideExamChromeForScoring();
+            System.Diagnostics.Debug.WriteLine(
+                $"[UiTestAppBarWindow] BeginScoringSession hideExamChrome={hideExamChrome}");
         }
 
         private void EndScoringSession(bool restartTimers = true)
@@ -527,6 +533,9 @@ namespace MOS_PowerPoint_app.Views
                 _timer?.Start();
                 _projectTimer?.Start();
             }
+
+            // 一括採点開始時に無効化した閉じる／手順／次プロ等を戻す。
+            ApplyNavigationLockState();
 
             System.Diagnostics.Debug.WriteLine($"[UiTestAppBarWindow] EndScoringSession restartTimers={restartTimers}");
         }
@@ -622,7 +631,7 @@ namespace MOS_PowerPoint_app.Views
         {
                 System.Diagnostics.Debug.WriteLine("[UiTestAppBarWindow] Showing result window (scoring all projects first)");
 
-                BeginScoringSession();
+                BeginScoringSession(hideExamChrome: true);
                 ApplyNavigationLockState();
 
                 Dictionary<int, bool[]> completedSnapshot = PowerPointTaskReviewState.Clone(_projectTaskCompletedStates);
@@ -646,6 +655,9 @@ namespace MOS_PowerPoint_app.Views
                 };
                 overlayKeepOnTopTimer.Start();
                 await Task.Yield();
+
+                // 受講者の PowerPoint 操作・閉じを防ぐ（採点オーバーレイと併用、ダイアログは出さない）
+                PowerPointStartupInputGate.BeginBatch();
                 
                 // 全プロジェクトを採点（バックグラウンドで実行）
                 Dictionary<int, List<bool>> allResults = null;
@@ -667,6 +679,14 @@ namespace MOS_PowerPoint_app.Views
                     }
                     finally
                     {
+                        try { PowerPointStartupInputGate.EndBatch(); }
+                        catch (Exception ex)
+                        {
+                            System.Diagnostics.Debug.WriteLine(
+                                "[ScoreAllProjects] EndBatch: " + ex.Message);
+                        }
+                        try { PowerPointStartupInputGate.EnsurePowerPointInputEnabled(); }
+                        catch { }
                         try { ClosePowerPointAfterBatchScoring(); }
                         catch (Exception ex)
                         {
@@ -751,6 +771,8 @@ namespace MOS_PowerPoint_app.Views
             }
             catch (Exception ex)
             {
+                try { PowerPointStartupInputGate.EndBatch(); } catch { }
+                try { PowerPointStartupInputGate.EnsurePowerPointInputEnabled(); } catch { }
                 if (overlay != null)
                 {
                     overlayKeepOnTopTimer?.Stop();
@@ -762,6 +784,7 @@ namespace MOS_PowerPoint_app.Views
             }
             finally
             {
+                try { PowerPointStartupInputGate.EnsurePowerPointInputEnabled(); } catch { }
                 EndScoringSession(restartTimers: false);
             }
         }
@@ -802,40 +825,63 @@ namespace MOS_PowerPoint_app.Views
             return $"プロジェクト{projectId}を採点しました（{completed}/{total}）";
         }
 
+        private const string BatchScoringWaitNotice =
+            "表示されているファイルは操作せず、そのままお待ちください。";
+
         private static ScoringProgressOverlay CreateScoringProgressOverlay()
         {
             var message = new TextBlock
             {
                 Text = "採点の準備をしています...",
-                FontSize = 14,
+                FontSize = 18,
                 TextWrapping = TextWrapping.Wrap,
                 TextAlignment = TextAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Margin = new Thickness(0, 0, 0, 12)
+                HorizontalAlignment = HorizontalAlignment.Center,
+                MaxWidth = 320,
+                Margin = new Thickness(0, 0, 0, 12),
+                Foreground = new SolidColorBrush(Color.FromRgb(30, 64, 175))
             };
             var progress = new ProgressBar
             {
-                Height = 14,
+                Height = 20,
+                Width = 320,
                 IsIndeterminate = false,
                 Minimum = 0,
                 Maximum = 1,
                 Value = 0
             };
+            var waitNotice = new TextBlock
+            {
+                Text = BatchScoringWaitNotice,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                MaxWidth = 320,
+                Margin = new Thickness(0, 12, 0, 0),
+                Foreground = new SolidColorBrush(Color.FromRgb(31, 41, 55))
+            };
             var window = new Window
             {
                 Title = "採点中",
-                Width = 360,
-                Height = 150,
+                Width = 380,
+                MinHeight = 140,
+                SizeToContent = SizeToContent.Height,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                WindowStyle = WindowStyle.ToolWindow,
+                WindowStyle = WindowStyle.None,
                 ResizeMode = ResizeMode.NoResize,
                 ShowInTaskbar = false,
                 Topmost = true,
+                Background = new SolidColorBrush(Color.FromRgb(255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(30, 64, 175)),
+                BorderThickness = new Thickness(2),
                 Content = new StackPanel
                 {
-                    Margin = new Thickness(16, 14, 16, 14),
+                    Margin = new Thickness(24),
+                    HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Children = { message, progress }
+                    Children = { message, progress, waitNotice }
                 }
             };
             return new ScoringProgressOverlay(window, message, progress);
@@ -1239,6 +1285,7 @@ namespace MOS_PowerPoint_app.Views
                     this.Focus();
                     ResumeChromeTimers();
                     BeginProjectWorkSession();
+                    ApplyNavigationLockState();
 
                     System.Diagnostics.Debug.WriteLine($"プロジェクト{projectId}のタスク{taskId}に移動しました");
                 });
@@ -1246,6 +1293,7 @@ namespace MOS_PowerPoint_app.Views
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"ナビゲーションエラー: {ex.Message}");
+                ApplyNavigationLockState();
             }
         }
         
@@ -1798,6 +1846,8 @@ namespace MOS_PowerPoint_app.Views
         {
             _fromResultWindow = fromResultWindow;
             UpdateReviewPageButtonVisibility();
+            // 結果→タスク戻り時に、採点中ロックで残った無効状態を解除する。
+            ApplyNavigationLockState();
         }
 
         /// <summary>
@@ -3803,6 +3853,17 @@ namespace MOS_PowerPoint_app.Views
         {
             try
             {
+                // Quit 前の保険。一括採点ゲートが残っていても PowerPoint を操作不能のままにしない。
+                PowerPointStartupInputGate.EndBatch();
+                PowerPointStartupInputGate.EnsurePowerPointInputEnabled();
+            }
+            catch { }
+
+            // CloseAll〜非同期 Quit のあいだに白紙ウィンドウが見えないよう先に隠す。
+            TryHidePowerPointApplication();
+
+            try
+            {
                 CloseAllPowerPointPresentations();
             }
             catch (Exception ex)
@@ -3829,6 +3890,7 @@ namespace MOS_PowerPoint_app.Views
                     {
                         try
                         {
+                            try { pptApp.Visible = Microsoft.Office.Core.MsoTriState.msoFalse; } catch { }
                             try { pptApp.DisplayAlerts = PpAlertLevel.ppAlertsNone; } catch { }
                             for (int pass = 0; pass < 3; pass++)
                             {
@@ -3859,6 +3921,45 @@ namespace MOS_PowerPoint_app.Views
             {
                 System.Diagnostics.Debug.WriteLine(
                     "[ClosePowerPointAfterBatchScoring] BeginShutdown: " + ex.Message);
+            }
+        }
+
+        /// <summary>一括採点後の白紙残存を隠すため、PowerPoint 本体を非表示にする。</summary>
+        private static void TryHidePowerPointApplication()
+        {
+            try
+            {
+                lock (PowerPointCheckerCommon.PowerPointComInteropSync)
+                {
+                    PowerPointApp pptApp = null;
+                    try
+                    {
+                        pptApp = (PowerPointApp)Marshal.GetActiveObject("PowerPoint.Application");
+                    }
+                    catch
+                    {
+                        return;
+                    }
+
+                    try
+                    {
+                        pptApp.Visible = Microsoft.Office.Core.MsoTriState.msoFalse;
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            "[TryHidePowerPointApplication] " + ex.Message);
+                    }
+                    finally
+                    {
+                        try { Marshal.ReleaseComObject(pptApp); } catch { }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[TryHidePowerPointApplication] " + ex.Message);
             }
         }
 
