@@ -93,12 +93,13 @@ namespace MOS_Word_app.Views
         private int _groupId = 1; // グループIDを保存
         private List<TaskInfo> _tasks;
         private ProjectData _projectData;
-        private readonly Dictionary<int, bool[]> _localCompletedStates = new Dictionary<int, bool[]>();
-        private readonly Dictionary<int, bool[]> _localFlaggedStates = new Dictionary<int, bool[]>();
+        private WordTaskReviewScope CurrentReviewScope() =>
+            WordTaskReviewScope.FromMode(_isVariantMode, WordVariantScoring.DefaultVariantSetNo);
+
         private Dictionary<int, bool[]> _projectTaskCompletedStates =>
-            _isVariantMode ? WordTaskReviewStateStore.Completed() : _localCompletedStates;
+            WordTaskReviewStateStore.Completed(CurrentReviewScope());
         private Dictionary<int, bool[]> _projectTaskFlaggedStates =>
-            _isVariantMode ? WordTaskReviewStateStore.Flagged() : _localFlaggedStates;
+            WordTaskReviewStateStore.Flagged(CurrentReviewScope());
         private Dictionary<int, bool[]> _projectTaskViewedStates = new Dictionary<int, bool[]>(); // プロジェクトごとの閲覧状態（未読問題・時間切れ用）
         private DateTime _projectStartTime; // プロジェクト開始時刻
         private DispatcherTimer _projectTimer; // プロジェクト用タイマー（5分制限）
@@ -2741,50 +2742,14 @@ namespace MOS_Word_app.Views
         
         private void FlagButton_Click(object sender, RoutedEventArgs e)
         {
-            if (_isVariantMode)
-            {
-                WordTaskReviewState.ToggleReviewLater(
-                    _projectTaskCompletedStates,
-                    _projectTaskFlaggedStates,
-                    _currentProjectId,
-                    _currentTaskId,
-                    CurrentReviewStateCapacity());
-                WordTaskReviewStateStore.Persist();
-                UpdateTaskDisplay();
-                return;
-            }
-
-            // 現在のプロジェクトの状態を取得または初期化
-            if (!_projectTaskFlaggedStates.ContainsKey(_currentProjectId))
-            {
-                int taskCount = _tasks != null ? _tasks.Count : 0;
-                int arraySize = Math.Max(taskCount, 100); // 配列は0始まりなので+1は不要
-                _projectTaskFlaggedStates[_currentProjectId] = new bool[arraySize];
-            }
-            
-            bool[] flaggedStates = _projectTaskFlaggedStates[_currentProjectId];
-            // タスクIDは1始まり、配列は0始まりなので -1
-            int arrayIndex = _currentTaskId - 1;
-            
-            if (arrayIndex >= 0 && arrayIndex < flaggedStates.Length)
-            {
-                System.Diagnostics.Debug.WriteLine($"FlagButton_Click: flaggedStates[{arrayIndex}]={flaggedStates[arrayIndex]}, _currentTaskId={_currentTaskId}");
-                
-                if (!flaggedStates[arrayIndex])
-                {
-                    // フラグを設定
-                    flaggedStates[arrayIndex] = true;
-                    System.Diagnostics.Debug.WriteLine($"タスク{_currentTaskId}のフラグを設定しました");
-                }
-                else
-                {
-                    // フラグを解除
-                    flaggedStates[arrayIndex] = false;
-                    System.Diagnostics.Debug.WriteLine($"タスク{_currentTaskId}のフラグを解除しました");
-                }
-            }
-            
-            // UIを更新
+            // 教材・類題とも排他（解答済みと同時には立たない）
+            WordTaskReviewState.ToggleReviewLater(
+                _projectTaskCompletedStates,
+                _projectTaskFlaggedStates,
+                _currentProjectId,
+                _currentTaskId,
+                CurrentReviewStateCapacity());
+            WordTaskReviewStateStore.Persist();
             UpdateTaskDisplay();
         }
         
@@ -2796,50 +2761,14 @@ namespace MOS_Word_app.Views
 
         private void CompleteButton_Click(object sender, RoutedEventArgs e)
         {
-            if (_isVariantMode)
-            {
-                WordTaskReviewState.ToggleCompleted(
-                    _projectTaskCompletedStates,
-                    _projectTaskFlaggedStates,
-                    _currentProjectId,
-                    _currentTaskId,
-                    CurrentReviewStateCapacity());
-                WordTaskReviewStateStore.Persist();
-                UpdateTaskDisplay();
-                return;
-            }
-
-            // 現在のプロジェクトの状態を取得または初期化
-            if (!_projectTaskCompletedStates.ContainsKey(_currentProjectId))
-            {
-                int taskCount = _tasks != null ? _tasks.Count : 0;
-                int arraySize = Math.Max(taskCount, 100); // 配列は0始まりなので+1は不要
-                _projectTaskCompletedStates[_currentProjectId] = new bool[arraySize];
-            }
-            
-            bool[] completedStates = _projectTaskCompletedStates[_currentProjectId];
-            // タスクIDは1始まり、配列は0始まりなので -1
-            int arrayIndex = _currentTaskId - 1;
-            
-            if (arrayIndex >= 0 && arrayIndex < completedStates.Length)
-            {
-                System.Diagnostics.Debug.WriteLine($"CompleteButton_Click: completedStates[{arrayIndex}]={completedStates[arrayIndex]}, _currentTaskId={_currentTaskId}");
-                
-                if (!completedStates[arrayIndex])
-                {
-                    // チェックマークを設定
-                    completedStates[arrayIndex] = true;
-                    System.Diagnostics.Debug.WriteLine($"タスク{_currentTaskId}のチェックマークを設定しました");
-                }
-                else
-                {
-                    // チェックマークを解除
-                    completedStates[arrayIndex] = false;
-                    System.Diagnostics.Debug.WriteLine($"タスク{_currentTaskId}のチェックマークを解除しました");
-                }
-            }
-            
-            // UIを更新
+            // 教材・類題とも排他（あとで見直すと同時には立たない）
+            WordTaskReviewState.ToggleCompleted(
+                _projectTaskCompletedStates,
+                _projectTaskFlaggedStates,
+                _currentProjectId,
+                _currentTaskId,
+                CurrentReviewStateCapacity());
+            WordTaskReviewStateStore.Persist();
             UpdateTaskDisplay();
         }
         
@@ -2893,17 +2822,7 @@ namespace MOS_Word_app.Views
                 LogWordResetReady(_currentProjectId, resetFilePath);
                 ApplyExamWindowLayout();
 
-                if (_isVariantMode)
-                {
-                    WordTaskReviewStateStore.ClearProject(_currentProjectId);
-                }
-                else
-                {
-                    int taskCount = _tasks != null ? _tasks.Count : 0;
-                    int arraySize = Math.Max(taskCount, 100);
-                    _projectTaskCompletedStates[_currentProjectId] = new bool[arraySize];
-                    _projectTaskFlaggedStates[_currentProjectId] = new bool[arraySize];
-                }
+                WordTaskReviewStateStore.ClearProject(CurrentReviewScope(), _currentProjectId);
                 UpdateTaskDisplay();
             }
             catch (Exception ex)
@@ -3061,12 +2980,9 @@ namespace MOS_Word_app.Views
         public void ClearAllProjectStates(bool clearTextbook = true, bool clearVariant = true)
         {
             if (clearTextbook)
-            {
-                _localCompletedStates.Clear();
-                _localFlaggedStates.Clear();
-            }
+                WordTaskReviewStateStore.Clear(WordTaskReviewScope.Textbook);
             if (clearVariant)
-                WordTaskReviewStateStore.Clear();
+                WordTaskReviewStateStore.Clear(WordTaskReviewScope.Variant(WordVariantScoring.DefaultVariantSetNo));
             UpdateTaskDisplay();
         }
         
