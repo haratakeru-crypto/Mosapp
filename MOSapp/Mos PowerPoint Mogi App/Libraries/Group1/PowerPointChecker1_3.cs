@@ -3,12 +3,11 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using Libraries;
 using Microsoft.Office.Interop.PowerPoint;
 using Microsoft.Office.Core;
 using PptShape = Microsoft.Office.Interop.PowerPoint.Shape;
 using PptShapes = Microsoft.Office.Interop.PowerPoint.Shapes;
-using PptThreeDFormat = Microsoft.Office.Interop.PowerPoint.ThreeDFormat;
-
 namespace Libraries.Group1
 {
     public class PowerPointChecker1_3
@@ -17,6 +16,19 @@ namespace Libraries.Group1
         private const int MsoSectionZoom = 37;
         private const float BelowTextTolerance = 5f;
 
+        private static bool Miss(string reason)
+        {
+            PowerPointScoreExplanation.Note(reason);
+            return false;
+        }
+
+        private static string FormatCm(float cm)
+        {
+            if (Math.Abs(cm - Math.Round(cm, 1)) < 0.05f)
+                return cm.ToString("0.#");
+            return cm.ToString("0.##");
+        }
+
         /// <summary>P3-1: スライド7にSmartArt「タイムライン」で「コンテンツ」「デザイン」を入力。</summary>
         public bool CheckTask_1_3_01()
         {
@@ -24,32 +36,36 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Slide slide = null;
                 PptShape saShape = null;
                 try
                 {
                     slide = PowerPointCheckerCommon.GetSlideByNumber(pres, 7);
-                    if (slide == null) return false;
+                    if (slide == null)
+                        return Miss("スライド7が見つかりません。");
                     saShape = PowerPointCheckerCommon.FindSmartArtShape(slide);
-                    if (saShape == null) return false;
+                    if (saShape == null)
+                        return Miss("スライド7にSmartArtが挿入されていません。");
 
                     SmartArt smartArt = null;
                     try
                     {
                         smartArt = saShape.SmartArt;
-                        if (smartArt == null) return false;
+                        if (smartArt == null)
+                            return Miss(PowerPointScoreExplanation.UnavailableText);
 
+                        bool layoutOk = false;
+                        string layoutName = "";
                         SmartArtLayout layout = null;
                         try
                         {
                             layout = smartArt.Layout;
-                            if (layout == null) return false;
+                            if (layout == null)
+                                return Miss(PowerPointScoreExplanation.UnavailableText);
                             string layoutId = layout.Id ?? "";
-                            string layoutName = "";
                             try { layoutName = layout.Name ?? ""; } catch { }
-                            if (!IsTimelineSmartArtLayout(layoutId, layoutName))
-                                return false;
+                            layoutOk = IsTimelineSmartArtLayout(layoutId, layoutName);
                         }
                         finally
                         {
@@ -57,8 +73,34 @@ namespace Libraries.Group1
                         }
 
                         string allText = CollectSmartArtText(smartArt);
-                        return allText.IndexOf("コンテンツ", StringComparison.OrdinalIgnoreCase) >= 0
-                            && allText.IndexOf("デザイン", StringComparison.OrdinalIgnoreCase) >= 0;
+                        bool hasContent = allText.IndexOf("コンテンツ", StringComparison.OrdinalIgnoreCase) >= 0;
+                        bool hasDesign = allText.IndexOf("デザイン", StringComparison.OrdinalIgnoreCase) >= 0;
+                        // プレースホルダー「[テキスト]」は Text が空のため、トップレベル Nodes.Count で項目数を見る
+                        int topLevelNodeCount = CountSmartArtTopLevelNodes(smartArt);
+                        bool nodeCountOk = topLevelNodeCount == 2;
+
+                        if (layoutOk && hasContent && hasDesign && nodeCountOk)
+                            return true;
+
+                        if (!layoutOk)
+                        {
+                            if (!string.IsNullOrWhiteSpace(layoutName))
+                                PowerPointScoreExplanation.Note($"SmartArtのレイアウトが「{layoutName}」になっています。");
+                            else
+                                PowerPointScoreExplanation.Note("SmartArtのレイアウトが「タイムライン」になっていません。");
+                        }
+                        if (!hasContent)
+                            PowerPointScoreExplanation.Note("SmartArtに「コンテンツ」が入力されていません。");
+                        if (!hasDesign)
+                            PowerPointScoreExplanation.Note("SmartArtに「デザイン」が入力されていません。");
+                        if (!nodeCountOk)
+                        {
+                            if (topLevelNodeCount > 2)
+                                PowerPointScoreExplanation.Note($"SmartArtの項目が「{topLevelNodeCount}」個残っています。");
+                            else
+                                PowerPointScoreExplanation.Note("SmartArtの項目が「コンテンツ」「デザイン」の2つになっていません。");
+                        }
+                        return false;
                     }
                     finally
                     {
@@ -71,7 +113,7 @@ namespace Libraries.Group1
                     if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
@@ -124,6 +166,27 @@ namespace Libraries.Group1
             return sb.ToString();
         }
 
+        /// <summary>トップレベル Nodes の個数。3行目（プレースホルダー含む）未削除の検出用。</summary>
+        private static int CountSmartArtTopLevelNodes(SmartArt smartArt)
+        {
+            if (smartArt == null) return 0;
+            SmartArtNodes nodes = null;
+            try
+            {
+                nodes = smartArt.Nodes;
+                if (nodes == null) return 0;
+                return nodes.Count;
+            }
+            catch
+            {
+                return 0;
+            }
+            finally
+            {
+                if (nodes != null) { try { Marshal.ReleaseComObject(nodes); } catch { } }
+            }
+        }
+
         private static void AppendSmartArtNodeText(SmartArtNode node, StringBuilder sb)
         {
             try
@@ -142,33 +205,37 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 dynamic app = null;
                 try
                 {
                     app = pres.Application;
-                    if (app == null) return false;
+                    if (app == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 }
-                catch { return false; }
+                catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
 
                 Slide slide = null;
                 PptShape saShape = null;
                 try
                 {
                     slide = PowerPointCheckerCommon.GetSlideByNumber(pres, 7);
-                    if (slide == null) return false;
+                    if (slide == null)
+                        return Miss("スライド7が見つかりません。");
                     saShape = PowerPointCheckerCommon.FindSmartArtShape(slide);
-                    if (saShape == null) return false;
+                    if (saShape == null)
+                        return Miss("スライド7にSmartArtが見つかりません。");
                     SmartArt smartArt = null;
                     try
                     {
                         smartArt = saShape.SmartArt;
-                        if (smartArt == null) return false;
+                        if (smartArt == null)
+                            return Miss(PowerPointScoreExplanation.UnavailableText);
                         SmartArtColor appliedColor = null;
                         try
                         {
                             appliedColor = smartArt.Color;
-                            if (appliedColor == null) return false;
+                            if (appliedColor == null)
+                                return Miss(PowerPointScoreExplanation.UnavailableText);
                             string appliedId = appliedColor.Id ?? "";
                             string appliedName = appliedColor.Name ?? "";
 
@@ -192,7 +259,11 @@ namespace Libraries.Group1
                                 }
                                 catch { break; }
                             }
-                            return false;
+
+                            // 色スタイル名は公式UI名のため実値表示可（図形DisplayNameではない）
+                            if (!string.IsNullOrWhiteSpace(appliedName))
+                                return Miss($"SmartArtの色が「{appliedName}」になっています。");
+                            return Miss("SmartArtの色が「グラデーション循環-アクセント6」になっていません。");
                         }
                         finally
                         {
@@ -210,7 +281,7 @@ namespace Libraries.Group1
                     if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
@@ -242,29 +313,37 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Slide slide = null;
                 PptShape saShape = null;
                 try
                 {
                     slide = PowerPointCheckerCommon.GetSlideByNumber(pres, 6);
-                    if (slide == null) return false;
+                    if (slide == null)
+                        return Miss("スライド6が見つかりません。");
                     saShape = PowerPointCheckerCommon.FindSmartArtShape(slide);
-                    if (saShape == null) return false;
+                    if (saShape == null)
+                        return Miss("スライド6の箇条書きがSmartArt（ターゲットリスト）になっていません。");
                     SmartArt smartArt = null;
                     try
                     {
                         smartArt = saShape.SmartArt;
-                        if (smartArt == null) return false;
+                        if (smartArt == null)
+                            return Miss(PowerPointScoreExplanation.UnavailableText);
                         SmartArtLayout layout = null;
                         try
                         {
                             layout = smartArt.Layout;
-                            if (layout == null) return false;
+                            if (layout == null)
+                                return Miss(PowerPointScoreExplanation.UnavailableText);
                             string layoutId = layout.Id ?? "";
                             string layoutName = "";
                             try { layoutName = layout.Name ?? ""; } catch { }
-                            return IsTargetListSmartArtLayout(layoutId, layoutName);
+                            if (IsTargetListSmartArtLayout(layoutId, layoutName))
+                                return true;
+                            if (!string.IsNullOrWhiteSpace(layoutName))
+                                return Miss($"SmartArtのレイアウトが「{layoutName}」になっています。");
+                            return Miss("SmartArtのレイアウトが「ターゲットリスト」になっていません。");
                         }
                         finally
                         {
@@ -282,7 +361,7 @@ namespace Libraries.Group1
                     if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
@@ -304,39 +383,170 @@ namespace Libraries.Group1
             return false;
         }
 
-        /// <summary>P3-4: スライド1に3Dモデル「虫眼鏡」を挿入し、幅2.5cmに変更。</summary>
+        /// <summary>
+        /// P3-4: スライド1に3Dモデル「虫眼鏡」を挿入し、幅2.5cmに変更して中央の楕円内に配置。
+        /// 正確な位置は問わないが、モデル中心が楕円（外接矩形に内接する楕円）内にあること。
+        /// </summary>
         public bool CheckTask_1_3_04()
         {
             Presentation pres = null;
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Slide slide = null;
                 PptShape modelShape = null;
+                PptShape ovalShape = null;
                 try
                 {
                     slide = PowerPointCheckerCommon.GetSlideByNumber(pres, 1);
-                    if (slide == null) return false;
+                    if (slide == null)
+                        return Miss("スライド1が見つかりません。");
 
                     modelShape = PowerPointCheckerCommon.Find3DModelShapeByName(slide, "虫眼鏡");
                     if (modelShape == null)
                         modelShape = PowerPointCheckerCommon.Find3DModelShapeByName(slide, "Magnifying");
                     if (modelShape == null)
                         modelShape = PowerPointCheckerCommon.Find3DModelShape(slide);
-                    if (modelShape == null) return false;
+                    if (modelShape == null)
+                        return Miss("スライド1に3Dモデル（虫眼鏡）が挿入されていません。");
+
+                    ovalShape = FindCentralOvalShape(pres, slide);
+                    if (ovalShape == null)
+                        return Miss("スライド1の楕円の図形が見つかりません。");
 
                     float widthCm = (float)modelShape.Width * 2.54f / 72f;
-                    return Math.Abs(widthCm - 2.5f) <= 0.1f;
+                    bool widthOk = Math.Abs(widthCm - 2.5f) <= 0.1f;
+                    bool placedInOval = IsShapeCenterInsideEllipse(modelShape, ovalShape);
+
+                    if (widthOk && placedInOval)
+                        return true;
+
+                    if (!widthOk)
+                        PowerPointScoreExplanation.Note($"3Dモデルの幅が「{FormatCm(widthCm)}」cmになっています。");
+                    if (!placedInOval)
+                        PowerPointScoreExplanation.Note("3Dモデルが中央の楕円の中に配置されていません。");
+                    return false;
                 }
                 finally
                 {
+                    if (ovalShape != null) { try { Marshal.ReleaseComObject(ovalShape); } catch { } }
                     if (modelShape != null) { try { Marshal.ReleaseComObject(modelShape); } catch { } }
                     if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
+        }
+
+        /// <summary>スライド中央に最も近い楕円（Oval）を返す。呼び出し元で Release。</summary>
+        private static PptShape FindCentralOvalShape(Presentation pres, Slide slide)
+        {
+            if (slide == null) return null;
+            float slideWidth = 720f;
+            float slideHeight = 540f;
+            try
+            {
+                if (pres != null && pres.PageSetup != null)
+                {
+                    slideWidth = (float)pres.PageSetup.SlideWidth;
+                    slideHeight = (float)pres.PageSetup.SlideHeight;
+                }
+            }
+            catch { }
+            float slideCx = slideWidth * 0.5f;
+            float slideCy = slideHeight * 0.5f;
+
+            PptShapes shapes = null;
+            PptShape best = null;
+            float bestDist = float.MaxValue;
+            try
+            {
+                shapes = slide.Shapes;
+                if (shapes == null) return null;
+                int count = shapes.Count;
+                for (int i = 1; i <= count; i++)
+                {
+                    PptShape sh = null;
+                    try
+                    {
+                        sh = shapes[i];
+                        if (!IsOvalAutoShape(sh)) continue;
+                        float cx = (float)sh.Left + (float)sh.Width * 0.5f;
+                        float cy = (float)sh.Top + (float)sh.Height * 0.5f;
+                        float dx = cx - slideCx;
+                        float dy = cy - slideCy;
+                        float dist = dx * dx + dy * dy;
+                        if (dist < bestDist)
+                        {
+                            bestDist = dist;
+                            if (best != null) { try { Marshal.ReleaseComObject(best); } catch { } }
+                            best = sh;
+                            sh = null;
+                        }
+                    }
+                    finally
+                    {
+                        if (sh != null) { try { Marshal.ReleaseComObject(sh); } catch { } }
+                    }
+                }
+                return best;
+            }
+            catch
+            {
+                if (best != null) { try { Marshal.ReleaseComObject(best); } catch { } }
+                return null;
+            }
+            finally
+            {
+                if (shapes != null) { try { Marshal.ReleaseComObject(shapes); } catch { } }
+            }
+        }
+
+        private static bool IsOvalAutoShape(PptShape sh)
+        {
+            if (sh == null) return false;
+            try
+            {
+                if (sh.Type != MsoShapeType.msoAutoShape) return false;
+                const int msoShapeOval = 9;
+                return (int)sh.AutoShapeType == msoShapeOval;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        /// <summary>inner の中心が outer の外接矩形に内接する楕円の内側（わずかに外側も許容）か。</summary>
+        private static bool IsShapeCenterInsideEllipse(PptShape inner, PptShape outer)
+        {
+            if (inner == null || outer == null) return false;
+            try
+            {
+                float ox = (float)outer.Left;
+                float oy = (float)outer.Top;
+                float ow = (float)outer.Width;
+                float oh = (float)outer.Height;
+                if (ow <= 1f || oh <= 1f) return false;
+
+                float rx = ow * 0.5f;
+                float ry = oh * 0.5f;
+                float ocx = ox + rx;
+                float ocy = oy + ry;
+
+                float icx = (float)inner.Left + (float)inner.Width * 0.5f;
+                float icy = (float)inner.Top + (float)inner.Height * 0.5f;
+
+                float nx = (icx - ocx) / rx;
+                float ny = (icy - ocy) / ry;
+                // 正確な位置は問わないため、わずかなはみ出しを許容
+                return (nx * nx + ny * ny) <= 1.05f;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         /// <summary>P3-5: スライド10の3Dモデルのビューを上前面にし、高さ6.5cmに変更。</summary>
@@ -346,21 +556,31 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Slide slide = null;
                 PptShape modelShape = null;
                 try
                 {
                     slide = PowerPointCheckerCommon.GetSlideByNumber(pres, 10);
-                    if (slide == null) return false;
+                    if (slide == null)
+                        return Miss("スライド10が見つかりません。");
                     modelShape = PowerPointCheckerCommon.Find3DModelShape(slide);
-                    if (modelShape == null) return false;
+                    if (modelShape == null)
+                        return Miss("スライド10に3Dモデルが見つかりません。");
 
-                    if (!IsTopFront3DView(modelShape))
-                        return false;
-
+                    Ppt3DModelRotationProbe.TrySampleModel3DRotation(modelShape, out var rotSample);
+                    bool viewOk = Ppt3DModelRotationRules.IsP3_5TopFrontViewPass(rotSample);
                     float heightCm = (float)modelShape.Height * 2.54f / 72f;
-                    return Math.Abs(heightCm - 6.5f) <= 0.15f;
+                    bool heightOk = Math.Abs(heightCm - 6.5f) <= 0.15f;
+
+                    if (viewOk && heightOk)
+                        return true;
+
+                    if (!viewOk)
+                        PowerPointScoreExplanation.Note("3Dモデルのビューが「上前面」になっていません。");
+                    if (!heightOk)
+                        PowerPointScoreExplanation.Note($"3Dモデルの高さが「{FormatCm(heightCm)}」cmになっています。");
+                    return false;
                 }
                 finally
                 {
@@ -368,7 +588,7 @@ namespace Libraries.Group1
                     if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
@@ -379,13 +599,14 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
 
                 Slide slide = null;
                 try
                 {
                     slide = PowerPointCheckerCommon.GetSlideByTitlePlaceholderExact(pres, "機能の概要");
-                    if (slide == null) return false;
+                    if (slide == null)
+                        return Miss("「機能の概要」のスライドが見つかりません。");
 
                     int slideNumber = slide.SlideIndex;
                     var requiredTitles = new[]
@@ -395,21 +616,77 @@ namespace Libraries.Group1
                         "デザインアイデアで魅力的に！"
                     };
 
-                    if (!TryValidateZoomPlacementOnSlide(
-                            pres, slide, MsoSlideZoom, requiredTitles.Length,
-                            titlePlaceholderOnlyForTextBaseline: true,
-                            out _, out _))
-                        return false;
+                    string placeFail;
+                    bool placementOk = TryValidateZoomPlacementOnSlide(
+                        pres, slide, MsoSlideZoom, requiredTitles.Length,
+                        titlePlaceholderOnlyForTextBaseline: true,
+                        out placeFail, out _);
+                    if (!placementOk)
+                    {
+                        if (!string.IsNullOrEmpty(placeFail) && placeFail.IndexOf("overlap", StringComparison.OrdinalIgnoreCase) >= 0)
+                            PowerPointScoreExplanation.Note("「機能の概要」のスライドズームの配置が正しくありません。");
+                        else
+                            PowerPointScoreExplanation.Note("「機能の概要」にスライドズームが3件挿入されていません。");
+                    }
 
-                    return ValidateSlideZoomOpenXml(pres, slideNumber, requiredTitles, out _);
+                    // 配置 NG でもリンク先は続けて検査し、詳細理由を同時に出す（P1-8 と同様）
+                    List<string> actualLinkTitles;
+                    bool linksOk = ValidateSlideZoomOpenXml(
+                        pres, slideNumber, requiredTitles, out _, out actualLinkTitles);
+                    if (!linksOk)
+                        NoteSlideZoomLinkFail(actualLinkTitles);
+
+                    return placementOk && linksOk;
                 }
                 finally
                 {
                     if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
+        }
+
+        /// <summary>詳細理由用に、PowerPoint の改行制御文字を整えて短くする。</summary>
+        private static string NormalizeShapeTextForStudent(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return "";
+            string text = raw
+                .Replace("\r\n", " ")
+                .Replace('\r', ' ')
+                .Replace('\n', ' ')
+                .Replace('\v', ' ')
+                .Replace('\u000B', ' ')
+                .Trim();
+            while (text.IndexOf("  ", StringComparison.Ordinal) >= 0)
+                text = text.Replace("  ", " ");
+            const int maxLen = 40;
+            if (text.Length > maxLen)
+                text = text.Substring(0, maxLen) + "…";
+            return text;
+        }
+
+        private static void NoteSlideZoomLinkFail(IList<string> actualLinkTitles)
+        {
+            if (actualLinkTitles != null && actualLinkTitles.Count > 0)
+            {
+                var parts = new List<string>();
+                foreach (string t in actualLinkTitles)
+                {
+                    string display = NormalizeShapeTextForStudent(t);
+                    if (!string.IsNullOrWhiteSpace(display))
+                        parts.Add("「" + display + "」");
+                }
+                if (parts.Count > 0)
+                {
+                    PowerPointScoreExplanation.Note(
+                        "スライドズームのリンク先が" + string.Join("、", parts) + "になっています。");
+                    return;
+                }
+            }
+
+            PowerPointScoreExplanation.Note("スライドズームのリンク先が正しくありません。");
         }
 
         /// <summary>P3-7: スライド2にセクションズームを2件挿入。</summary>
@@ -419,48 +696,94 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
 
                 Slide slide = null;
                 try
                 {
                     slide = PowerPointCheckerCommon.GetSlideByNumber(pres, 2);
-                    if (slide == null) return false;
+                    if (slide == null)
+                        return Miss("スライド2が見つかりません。");
 
-                    return ValidateSectionZoomPlacedUnderLabels(
+                    const string expectedSection1 = "1.機能の概要";
+                    const string expectedSection2 = "2.伝わるスライドの要素";
+
+                    List<string> actualSectionNames;
+                    if (ValidateSectionZoomPlacedUnderLabels(
                         pres, 2,
-                        "1.機能の概要", "1.機能の概要",
-                        "2.伝わるスライドの要素", "2.伝わるスライドの要素",
-                        out _);
+                        expectedSection1, expectedSection1,
+                        expectedSection2, expectedSection2,
+                        out _, out actualSectionNames))
+                    {
+                        return true;
+                    }
+
+                    if (actualSectionNames == null || actualSectionNames.Count == 0)
+                    {
+                        return Miss("スライド2にセクションズームが2件挿入されていません。");
+                    }
+
+                    if (!SectionNamesMatchExpectedPair(actualSectionNames, expectedSection1, expectedSection2))
+                    {
+                        NoteSectionZoomLinkFail(actualSectionNames);
+                        return false;
+                    }
+
+                    return Miss("スライド2にセクションズーム（機能の概要／伝わるスライドの要素）が正しく配置されていません。");
                 }
                 finally
                 {
                     if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
-        private static bool IsTopFront3DView(PptShape modelShape)
+        private static bool SectionNamesMatchExpectedPair(
+            IList<string> actualSectionNames,
+            string expectedSection1,
+            string expectedSection2)
         {
-            PptThreeDFormat threeD = null;
-            try
+            if (actualSectionNames == null || actualSectionNames.Count != 2)
+                return false;
+
+            string a0 = NormalizeShapeTextForStudent(actualSectionNames[0]);
+            string a1 = NormalizeShapeTextForStudent(actualSectionNames[1]);
+            string e0 = NormalizeShapeTextForStudent(expectedSection1);
+            string e1 = NormalizeShapeTextForStudent(expectedSection2);
+            if (string.IsNullOrEmpty(a0) || string.IsNullOrEmpty(a1))
+                return false;
+
+            bool direct =
+                string.Equals(a0, e0, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(a1, e1, StringComparison.OrdinalIgnoreCase);
+            bool swapped =
+                string.Equals(a0, e1, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(a1, e0, StringComparison.OrdinalIgnoreCase);
+            return direct || swapped;
+        }
+
+        private static void NoteSectionZoomLinkFail(IList<string> actualSectionNames)
+        {
+            if (actualSectionNames != null && actualSectionNames.Count > 0)
             {
-                threeD = modelShape.ThreeD;
-                if (threeD == null) return false;
-                double rotX = (double)threeD.RotationX;
-                double rotY = (double)threeD.RotationY;
-                // 旧6-4（下背面）: rotX≈20, rotY≈180。上前面は Y が 180° 付近でない。
-                if (Math.Abs(rotY - 180.0) < 20.0) return false;
-                if (rotX < -40.0 || rotX > 15.0) return false;
-                return true;
+                var parts = new List<string>();
+                foreach (string t in actualSectionNames)
+                {
+                    string display = NormalizeShapeTextForStudent(t);
+                    if (!string.IsNullOrWhiteSpace(display))
+                        parts.Add("「" + display + "」");
+                }
+                if (parts.Count > 0)
+                {
+                    PowerPointScoreExplanation.Note(
+                        "セクションズームのリンク先が" + string.Join("、", parts) + "になっています。");
+                    return;
+                }
             }
-            catch { return false; }
-            finally
-            {
-                if (threeD != null) { try { Marshal.ReleaseComObject(threeD); } catch { } }
-            }
+
+            PowerPointScoreExplanation.Note("セクションズームのリンク先が正しくありません。");
         }
 
         private static bool TryValidateZoomPlacementOnSlide(
@@ -652,7 +975,7 @@ namespace Libraries.Group1
 
         private static bool ValidateSlideZoomOpenXml(Presentation pres, int slideNumber, IReadOnlyList<string> requiredTitles)
         {
-            return ValidateSlideZoomOpenXml(pres, slideNumber, requiredTitles, out _);
+            return ValidateSlideZoomOpenXml(pres, slideNumber, requiredTitles, out _, out _);
         }
 
         private static bool ValidateSlideZoomOpenXml(
@@ -661,7 +984,18 @@ namespace Libraries.Group1
             IReadOnlyList<string> requiredTitles,
             out string errorMessage)
         {
+            return ValidateSlideZoomOpenXml(pres, slideNumber, requiredTitles, out errorMessage, out _);
+        }
+
+        private static bool ValidateSlideZoomOpenXml(
+            Presentation pres,
+            int slideNumber,
+            IReadOnlyList<string> requiredTitles,
+            out string errorMessage,
+            out List<string> actualLinkTitles)
+        {
             errorMessage = null;
+            actualLinkTitles = null;
             string tempPptxPath = null;
             try
             {
@@ -676,7 +1010,8 @@ namespace Libraries.Group1
                     validationPptxPath,
                     slideNumber,
                     requiredTitles,
-                    out errorMessage);
+                    out errorMessage,
+                    out actualLinkTitles);
             }
             finally
             {
@@ -693,7 +1028,25 @@ namespace Libraries.Group1
             string expectedSectionName2,
             out string errorMessage)
         {
+            return ValidateSectionZoomPlacedUnderLabels(
+                pres, slideNumber,
+                labelText1, expectedSectionName1,
+                labelText2, expectedSectionName2,
+                out errorMessage, out _);
+        }
+
+        private static bool ValidateSectionZoomPlacedUnderLabels(
+            Presentation pres,
+            int slideNumber,
+            string labelText1,
+            string expectedSectionName1,
+            string labelText2,
+            string expectedSectionName2,
+            out string errorMessage,
+            out List<string> actualSectionNames)
+        {
             errorMessage = null;
+            actualSectionNames = null;
             string tempPptxPath = null;
             try
             {
@@ -711,7 +1064,8 @@ namespace Libraries.Group1
                     expectedSectionName1,
                     labelText2,
                     expectedSectionName2,
-                    out errorMessage);
+                    out errorMessage,
+                    out actualSectionNames);
             }
             finally
             {

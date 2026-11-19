@@ -31,6 +31,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="System" />
+    <Reference Include="Microsoft.CSharp" />
     <Reference Include="System.Core" />
     <Reference Include="System.Linq" />
     <Reference Include="System.Runtime.InteropServices" />
@@ -47,7 +48,11 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\PPLogReader.cs" Link="PPLogReader.cs" />
+    <Compile Include="..\PPSnapshotLifecycle.cs" Link="PPSnapshotLifecycle.cs" />
+    <Compile Include="..\Ppt3DModelRotationRules.cs" Link="Ppt3DModelRotationRules.cs" />
+    <Compile Include="..\Ppt3DModelRotationProbe.cs" Link="Ppt3DModelRotationProbe.cs" />
     <Compile Include="..\PptAudioMediaHelper.cs" Link="PptAudioMediaHelper.cs" />
+    <Compile Include="..\PowerPointScoreExplanation.cs" Link="PowerPointScoreExplanation.cs" />
     <Compile Include="PowerPointCheckerCommon.cs" />
     <Compile Include="PptxSlideZoomLinkReader.cs" />
   </ItemGroup>

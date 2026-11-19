@@ -233,6 +233,17 @@
 
 **日常の参照は本セクション（MD）を主とする。** 旧 `(projectId, taskId)` のコード確認は `Libraries/Legacy/PPTaskValidationConfig.Legacy.cs`（**凍結・編集禁止**）。それでも不明なときのみ `git log -p -- Libraries/PPTaskValidationConfig.cs`。
 
+### スナップショット Baseline / ACK 契約（教材・類題共通）
+
+| 役割 | ファイル | 更新タイミング |
+|------|----------|----------------|
+| 課題開始時ベースライン | `%TEMP%\mos_ppt_snapshot.txt`（`SnapshotGen=0`） | UI が `current_task` を gen=0 で書いたときのみ。採点では上書きしない |
+| 採点 ACK | `%TEMP%\mos_ppt_snapshot_ack.txt`（`SnapshotGen>0`） | 採点前の `StartTaskAndWaitForSnapshot`。ベースラインとは分離 |
+| 照合ロジック | `Libraries/PPSnapshotLifecycle.cs` | 教材／類題の P/T/A/`VariantSetNo` 一致判定 |
+
+- 免除フラグ自体（`NewShapesOnly` 等）は本契約では変更しない。ライフサイクルのみ共通修正。
+- 採点経路（一括／現在プロジェクト／再採点／類題）は、採点前に開いているタスクの破壊判定を確定し、確定済みならベースライン再比較をスキップする。
+
 ### 破壊的操作 config の更新ルール
 
 | ファイル | Px 実装時 | 役割 |
@@ -284,7 +295,7 @@
 | 3 (P3-3) | 旧3-3 | Shapes, Text, Position | スライド6: 0 | 新規のみ | |
 | 4 (P3-4) | 旧6-3 | Shapes, Position | スライド1: 0 or +1 | 新規のみ | 旧 config は projectId=6 taskId=3 |
 | 5 (P3-5) | 旧6-4 | Position | — | 上限1 | 旧 config は projectId=6 taskId=4 |
-| 6 (P3-6) | 旧3-4 | Shapes, Position | 全スライド: 0 or +3 | 新規のみ | タイトル指定のためスライド番号非固定。配置はタイトルPH下端に0pt隙間許容 |
+| 6 (P3-6) | 旧3-4 | Shapes, Position | 全スライド: 0〜+3 | 新規のみ | タイトル指定のためスライド番号非固定。途中の1〜2件は破壊にせずチェッカーへ。配置はタイトルPH下端に0pt隙間許容 |
 | 7 (P3-7) | — | Shapes, **Text**, Position | スライド2: 0 or +2、スライド1: 0 or +1 | 無制限（副作用） | COM: ラベル下に対応セクションへのズーム必須（入れ替え×）。破壊的: セクション操作の副作用を許容 |
 
 ### P4（projectId=4, taskId=P4-X）

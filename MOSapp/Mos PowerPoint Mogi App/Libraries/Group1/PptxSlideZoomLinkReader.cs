@@ -26,7 +26,26 @@ namespace Libraries.Group1
             IReadOnlyList<string> requiredTitles,
             out string errorMessage)
         {
+            return TryValidateSlideSlideZoomTargetTitles(
+                pptxFilePath,
+                presentationSlideNumber1Based,
+                requiredTitles,
+                out errorMessage,
+                out _);
+        }
+
+        /// <summary>
+        /// 失敗時も読み取れたリンク先タイトルを <paramref name="actualLinkTitles"/> に返す（学生向け詳細理由用）。
+        /// </summary>
+        public static bool TryValidateSlideSlideZoomTargetTitles(
+            string pptxFilePath,
+            int presentationSlideNumber1Based,
+            IReadOnlyList<string> requiredTitles,
+            out string errorMessage,
+            out List<string> actualLinkTitles)
+        {
             errorMessage = null;
+            actualLinkTitles = null;
             if (requiredTitles == null || requiredTitles.Count < 1)
             {
                 errorMessage = "必須タイトルが指定されていません";
@@ -78,35 +97,68 @@ namespace Libraries.Group1
                     }
 
                     string firstSlidePart = orderedSlidePartPaths[presentationSlideNumber1Based - 1];
-                    string relsPath = "ppt/slides/_rels/" + Path.GetFileName(firstSlidePart) + ".rels";
-                    var relsEntry = zip.GetEntry(relsPath);
-                    if (relsEntry == null)
+                    string slideXmlPath = firstSlidePart.Replace('\\', '/');
+                    var entryHostSlide = zip.GetEntry(slideXmlPath);
+                    if (entryHostSlide == null)
                     {
-                        errorMessage = "スライドの .rels が見つかりません: " + relsPath;
+                        errorMessage = "対象スライド XML が見つかりません: " + slideXmlPath;
                         return false;
                     }
 
-                    XmlDocument relsDoc = new XmlDocument();
-                    using (var s = relsEntry.Open())
-                        relsDoc.Load(s);
+                    XmlDocument slideXmlDoc = new XmlDocument();
+                    using (var st = entryHostSlide.Open())
+                        slideXmlDoc.Load(st);
 
-                    var ridToTarget = BuildRidToTargetMap(relsDoc);
-                    var slideToSlideTargets = CollectSlidePartTargetsFromRelsLoose(relsDoc, firstSlidePart);
+                    // スライドズームは pslz:sldZmObj/@sldId（presentation の数値 id）が正。
+                    // .rels の slide 参照は自己参照を落としたり、プレビュー画像と混ざるため後段フォールバック。
+                    var presentationIdToPart = BuildPresentationSlideIdToPartMap(zip);
+                    var slideToSlideTargets = CollectSlidePartsFromSlideZoomSldIds(slideXmlDoc, presentationIdToPart);
 
                     if (slideToSlideTargets.Count != requiredTitles.Count)
                     {
-                        string slideXmlPath = firstSlidePart.Replace('\\', '/');
-                        var entrySlide = zip.GetEntry(slideXmlPath);
-                        if (entrySlide != null)
+                        string relsPath = "ppt/slides/_rels/" + Path.GetFileName(firstSlidePart) + ".rels";
+                        var relsEntry = zip.GetEntry(relsPath);
+                        if (relsEntry != null)
                         {
-                            XmlDocument slideXmlDoc = new XmlDocument();
-                            using (var st = entrySlide.Open())
-                                slideXmlDoc.Load(st);
-                            var fromIds = CollectSlidePartsFromSlideXmlGraphicData(slideXmlDoc, ridToTarget, firstSlidePart);
-                            if (fromIds.Count == requiredTitles.Count)
-                                slideToSlideTargets = fromIds;
+                            XmlDocument relsDoc = new XmlDocument();
+                            using (var s = relsEntry.Open())
+                                relsDoc.Load(s);
+                            var ridToTarget = BuildRidToTargetMap(relsDoc);
+                            var fromRels = CollectSlidePartTargetsFromRelsLoose(relsDoc, firstSlidePart);
+                            if (fromRels.Count == requiredTitles.Count)
+                                slideToSlideTargets = fromRels;
+                            else
+                            {
+                                var fromIds = CollectSlidePartsFromSlideXmlGraphicData(slideXmlDoc, ridToTarget, firstSlidePart);
+                                if (fromIds.Count == requiredTitles.Count)
+                                    slideToSlideTargets = fromIds;
+                                else if (slideToSlideTargets.Count < 1 && fromRels.Count >= 1)
+                                    slideToSlideTargets = fromRels;
+                                else if (slideToSlideTargets.Count < 1 && fromIds.Count >= 1)
+                                    slideToSlideTargets = fromIds;
+                            }
                         }
                     }
+
+                    var linkedTitles = new List<string>();
+                    var normalizedTitles = new List<string>();
+                    foreach (string slidePart in slideToSlideTargets)
+                    {
+                        var entry = zip.GetEntry(slidePart.Replace('\\', '/'));
+                        if (entry == null)
+                            continue;
+                        XmlDocument slideDoc = new XmlDocument();
+                        using (var st = entry.Open())
+                            slideDoc.Load(st);
+                        string title = ExtractSlideTitleFromSlidePart(slideDoc);
+                        if (string.IsNullOrWhiteSpace(title))
+                            continue;
+                        string trimmed = title.Trim();
+                        linkedTitles.Add(trimmed);
+                        normalizedTitles.Add(NormalizeTitle(trimmed));
+                    }
+                    if (linkedTitles.Count > 0)
+                        actualLinkTitles = linkedTitles;
 
                     if (slideToSlideTargets.Count != requiredTitles.Count)
                     {
@@ -118,25 +170,20 @@ namespace Libraries.Group1
                         return false;
                     }
 
-                    var titles = new List<string>();
-                    foreach (string slidePart in slideToSlideTargets)
+                    if (normalizedTitles.Count != requiredTitles.Count)
                     {
-                        var entry = zip.GetEntry(slidePart.Replace('\\', '/'));
-                        if (entry == null)
-                        {
-                            errorMessage = "リンク先スライド部分が見つかりません: " + slidePart;
-                            return false;
-                        }
-                        XmlDocument slideDoc = new XmlDocument();
-                        using (var st = entry.Open())
-                            slideDoc.Load(st);
-                        titles.Add(NormalizeTitle(ExtractSlideTitleFromSlidePart(slideDoc)));
+                        errorMessage = "リンク先スライド部分のタイトルを"
+                            + requiredTitles.Count
+                            + "件取得できませんでした（実際: "
+                            + normalizedTitles.Count
+                            + "）";
+                        return false;
                     }
 
-                    if (!TitlesMatchRequiredSetFuzzy(titles, normalizedRequired))
+                    if (!TitlesMatchRequiredSetFuzzy(normalizedTitles, normalizedRequired))
                     {
                         errorMessage = "リンク先スライドのタイトルが問題文と一致しません（実際: "
-                            + string.Join(" | ", titles)
+                            + string.Join(" | ", linkedTitles)
                             + "）";
                         return false;
                     }
@@ -163,7 +210,32 @@ namespace Libraries.Group1
             string expectedSectionName2,
             out string errorMessage)
         {
+            return TryValidateSectionZoomPlacedUnderLabels(
+                pptxFilePath,
+                presentationSlideNumber1Based,
+                labelText1,
+                expectedSectionName1,
+                labelText2,
+                expectedSectionName2,
+                out errorMessage,
+                out _);
+        }
+
+        /// <summary>
+        /// 失敗時も読み取れたリンク先セクション名を <paramref name="actualSectionNames"/> に返す（学生向け詳細理由用）。
+        /// </summary>
+        public static bool TryValidateSectionZoomPlacedUnderLabels(
+            string pptxFilePath,
+            int presentationSlideNumber1Based,
+            string labelText1,
+            string expectedSectionName1,
+            string labelText2,
+            string expectedSectionName2,
+            out string errorMessage,
+            out List<string> actualSectionNames)
+        {
             errorMessage = null;
+            actualSectionNames = null;
             if (string.IsNullOrEmpty(pptxFilePath) || !File.Exists(pptxFilePath))
             {
                 errorMessage = "pptx ファイルが見つかりません";
@@ -215,6 +287,18 @@ namespace Libraries.Group1
 
                     var labels = CollectMatchingTextLabelsOnSlide(slideDoc, labelPairs);
                     var zooms = CollectSectionZoomsWithBoundsFromSlideXml(slideDoc, sectionGuidToName);
+
+                    if (zooms.Count > 0)
+                    {
+                        var names = new List<string>();
+                        foreach (var z in zooms)
+                        {
+                            if (!string.IsNullOrWhiteSpace(z.SectionNameRaw))
+                                names.Add(z.SectionNameRaw.Trim());
+                        }
+                        if (names.Count > 0)
+                            actualSectionNames = names;
+                    }
 
                     if (zooms.Count != 2)
                     {
@@ -777,6 +861,84 @@ namespace Libraries.Group1
         }
 
         /// <summary>
+        /// presentation.xml の sldId/@id（数値）→ スライド part パス。
+        /// スライドズームの pslz:sldZmObj/@sldId 解決用。
+        /// </summary>
+        private static Dictionary<string, string> BuildPresentationSlideIdToPartMap(ZipArchive zip)
+        {
+            var map = new Dictionary<string, string>(StringComparer.Ordinal);
+            var ordered = BuildOrderedSlidePartPaths(zip);
+            if (ordered == null) return map;
+
+            var presEntry = zip.GetEntry("ppt/presentation.xml");
+            if (presEntry == null) return map;
+
+            XmlDocument presDoc = new XmlDocument();
+            using (var s = presEntry.Open())
+                presDoc.Load(s);
+
+            int index = 0;
+            foreach (XmlNode sldNode in presDoc.SelectNodes("//*[local-name()='sldId']"))
+            {
+                var sldIdEl = sldNode as XmlElement;
+                if (sldIdEl == null) continue;
+                if (index >= ordered.Count) break;
+
+                // 無名の id（例: 281）。r:id は relationships 名前空間なので除外する。
+                string presentationId = null;
+                foreach (XmlAttribute a in sldIdEl.Attributes)
+                {
+                    if (a.LocalName != "id") continue;
+                    if (!string.IsNullOrEmpty(a.NamespaceURI) &&
+                        a.NamespaceURI.IndexOf("relationships", StringComparison.OrdinalIgnoreCase) >= 0)
+                        continue;
+                    presentationId = a.Value;
+                    break;
+                }
+
+                if (!string.IsNullOrEmpty(presentationId))
+                    map[presentationId] = ordered[index];
+                index++;
+            }
+            return map;
+        }
+
+        /// <summary>
+        /// スライドズーム図形ごとのリンク先を pslz:sldZmObj/@sldId から取得（図形順・重複先も別件）。
+        /// 自己スライドへのリンクも除外しない（誤リンクとして詳細理由に出すため）。
+        /// </summary>
+        private static List<string> CollectSlidePartsFromSlideZoomSldIds(
+            XmlDocument slideXmlDoc,
+            Dictionary<string, string> presentationIdToPart)
+        {
+            var result = new List<string>();
+            if (slideXmlDoc == null || presentationIdToPart == null || presentationIdToPart.Count == 0)
+                return result;
+
+            foreach (XmlNode gdNode in slideXmlDoc.SelectNodes("//*[local-name()='graphicData']"))
+            {
+                var gd = gdNode as XmlElement;
+                if (gd == null) continue;
+                string uri = gd.GetAttribute("uri") ?? "";
+                if (uri.IndexOf("slidezoom", StringComparison.OrdinalIgnoreCase) < 0 &&
+                    uri.IndexOf("slideZoom", StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+
+                foreach (XmlNode n in gd.SelectNodes(".//*[local-name()='sldZmObj']"))
+                {
+                    var el = n as XmlElement;
+                    if (el == null) continue;
+                    string sldId = el.GetAttribute("sldId");
+                    if (string.IsNullOrEmpty(sldId))
+                        continue;
+                    if (presentationIdToPart.TryGetValue(sldId, out string part) && !string.IsNullOrEmpty(part))
+                        result.Add(part);
+                }
+            }
+            return result;
+        }
+
+        /// <summary>
         /// .rels を Type に依存せず、Target が ppt/slides/slideN.xml になる参照を集める（Microsoft 拡張の relationship 型も対象）。
         /// </summary>
         private static List<string> CollectSlidePartTargetsFromRelsLoose(XmlDocument relsDoc, string firstSlidePart)
@@ -977,7 +1139,30 @@ namespace Libraries.Group1
             IReadOnlyList<int> forbiddenTargetSlideIndices1Based,
             out string errorMessage)
         {
+            return TryValidateSummaryZoomTargetTitles(
+                pptxFilePath,
+                summaryZoomSlideNumber1Based,
+                requiredTitle1,
+                requiredTitle2,
+                forbiddenTargetSlideIndices1Based,
+                out errorMessage,
+                out _);
+        }
+
+        /// <summary>
+        /// 失敗時も読み取れたリンク先タイトルを <paramref name="actualLinkTitles"/> に返す。
+        /// </summary>
+        public static bool TryValidateSummaryZoomTargetTitles(
+            string pptxFilePath,
+            int summaryZoomSlideNumber1Based,
+            string requiredTitle1,
+            string requiredTitle2,
+            IReadOnlyList<int> forbiddenTargetSlideIndices1Based,
+            out string errorMessage,
+            out List<string> actualLinkTitles)
+        {
             errorMessage = null;
+            actualLinkTitles = null;
             if (string.IsNullOrEmpty(pptxFilePath) || !File.Exists(pptxFilePath))
             {
                 errorMessage = "pptx ファイルが見つかりません";
@@ -1034,10 +1219,26 @@ namespace Libraries.Group1
                             using (var st = entrySlide.Open())
                                 slideXmlDoc.Load(st);
                             var fromIds = CollectSlidePartsFromSlideXmlGraphicData(slideXmlDoc, ridToTarget, summarySlidePart);
-                            if (fromIds.Count == 2)
+                            if (fromIds.Count >= 1)
                                 slideToSlideTargets = fromIds;
                         }
                     }
+
+                    var linkedTitles = new List<string>();
+                    foreach (string slidePart in slideToSlideTargets)
+                    {
+                        var entry = zip.GetEntry(slidePart.Replace('\\', '/'));
+                        if (entry == null)
+                            continue;
+                        XmlDocument slideDoc = new XmlDocument();
+                        using (var st = entry.Open())
+                            slideDoc.Load(st);
+                        string title = ExtractSlideTitleFromSlidePart(slideDoc);
+                        if (!string.IsNullOrWhiteSpace(title))
+                            linkedTitles.Add(title.Trim());
+                    }
+                    if (linkedTitles.Count > 0)
+                        actualLinkTitles = linkedTitles;
 
                     if (slideToSlideTargets.Count != 2)
                     {
@@ -1054,7 +1255,6 @@ namespace Libraries.Group1
                         }
                     }
 
-                    var linkedTitles = new List<string>();
                     foreach (string slidePart in slideToSlideTargets)
                     {
                         int slideIndex = GetSlidePartIndex1Based(orderedSlidePartPaths, slidePart);
@@ -1069,18 +1269,6 @@ namespace Libraries.Group1
                             errorMessage = "禁止されたスライド（スライド " + slideIndex + "）へのリンクが含まれています";
                             return false;
                         }
-
-                        var entry = zip.GetEntry(slidePart.Replace('\\', '/'));
-                        if (entry == null)
-                        {
-                            errorMessage = "リンク先スライド部分が見つかりません: " + slidePart;
-                            return false;
-                        }
-
-                        XmlDocument slideDoc = new XmlDocument();
-                        using (var st = entry.Open())
-                            slideDoc.Load(st);
-                        linkedTitles.Add(ExtractSlideTitleFromSlidePart(slideDoc));
                     }
 
                     if (!TitlesMatchRequiredPairFuzzy(linkedTitles, requiredTitle1, requiredTitle2))

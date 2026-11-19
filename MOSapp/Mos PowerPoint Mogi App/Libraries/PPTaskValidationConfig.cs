@@ -615,12 +615,9 @@ namespace Libraries
         /// <summary>
         /// ShapesCount 免除フラグが有効な場合の「許容デルタ」判定。
         /// 既定は allowedDelta と actualDelta の厳密一致。
-        /// 例外的に、6-3（3Dモデル挿入）はスナップショット取得タイミング等で +1 が 0 として観測される場合があるため、
-        /// スライド1に限り 0 または +1 を許容する（削除や大量追加は引き続き不許可）。
-        /// 3-4（スライドズーム挿入）は結果表示時にスナップショットが挿入後状態で取られると actualDelta が 0 になるため、
-        /// スライド1では 0 または +2 を許容する。
-        /// P5-5（グループ化）は結果表示時にスナップショットがグループ化後状態で取られると actualDelta が 0 になるため、
-        /// スライド6では 0 または -2 を許容する。
+        /// 例外的に、P3-4（3Dモデル挿入）はスライド1に限り 0 または +1 を許容する。
+        /// P3-6（スライドズーム3件）は全スライドで 0〜+3 を許容（途中挿入はチェッカー詳細理由へ）。
+        /// P5-5（グループ化）はスライド6で 0 または -2 を許容する。
         /// </summary>
         public static bool IsAllowedShapesCountDelta(int projectId, int taskId, int slideIndex, int allowedDelta, int actualDelta)
         {
@@ -645,10 +642,10 @@ namespace Libraries
                 return actualDelta == 0 || actualDelta == 1;
             }
 
-            // P3-6: allow 0 or +3 on any slide（ズーム追加スライドはタイトル指定のため番号固定不可）。
+            // P3-6: allow 0..+3 on any slide（途中の1〜2件挿入は破壊にせずチェッカー詳細理由へ。+4や削除は弾く）。
             if (projectId == 3 && taskId == 6)
             {
-                return actualDelta == 0 || actualDelta == 3;
+                return actualDelta >= 0 && actualDelta <= 3;
             }
 
             // P3-7: Slide 2: allow 0 or +2。Slide 1: allow 0 or +1（セクション操作の副作用）。
@@ -713,7 +710,7 @@ namespace Libraries
             return actualDelta == allowedDelta;
         }
 
-        /// <summary>破壊的操作ログ用。P3-4 スライド1は「0 または +1」、P3-6 は「0 または +3」、P5-5 スライド6は「0 または -2」、それ以外は従来の期待値表記。</summary>
+        /// <summary>破壊的操作ログ用。P3-4 スライド1は「0 または +1」、P3-6 は「0〜+3」、P5-5 スライド6は「0 または -2」、それ以外は従来の期待値表記。</summary>
         public static string FormatDestructiveShapesCountMessage(int slideIndex, int projectId, int taskId, int allowedDelta, int actualDelta)
         {
             if (projectId == 3 && taskId == 4 && slideIndex == 1)
@@ -722,7 +719,7 @@ namespace Libraries
             }
             if (projectId == 3 && taskId == 6)
             {
-                return $"不正な図形操作: スライド {slideIndex} で指示外の図形の増減が検知されました（許容: 図形数の変化は 0 または +3、実際の変化: {actualDelta}）";
+                return $"不正な図形操作: スライド {slideIndex} で指示外の図形の増減が検知されました（許容: 図形数の変化は 0〜+3、実際の変化: {actualDelta}）";
             }
             if (projectId == 3 && taskId == 7 && slideIndex == 2)
             {
