@@ -84,10 +84,9 @@ namespace MOS_PowerPoint_app
         }
 
         /// <summary>
-        /// StartTask の書き込み後、VSTO 側のスナップショット（%TEMP%\mos_ppt_snapshot.txt）が
-        /// 指定の projectId-taskId に更新されるまで短時間待機する。
-        /// 採点前にスナップショットをクリアし世代番号で新規取得を強制する（同一タスクの古い基準を再利用しない）。
-        /// タイムアウトした場合は待機を諦め、採点は継続する（スナップショットチェックは ID Mismatch でスキップされる）。
+        /// StartTask の書き込み後、VSTO が採点 ACK（%TEMP%\mos_ppt_snapshot_ack.txt）を返すまで短時間待機する。
+        /// 課題開始時ベースライン（mos_ppt_snapshot.txt）はクリアも上書きもしない。
+        /// タイムアウトしても採点は継続できるが、ACK 成否と破壊判定確定は呼び出し側で別管理する。
         /// </summary>
         public bool StartTaskAndWaitForSnapshot(int projectId, int taskId, int timeoutMs = 2000, int pollIntervalMs = 50)
         {
@@ -97,23 +96,24 @@ namespace MOS_PowerPoint_app
         public bool StartTaskAndWaitForSnapshot(int projectId, int taskId, int attemptNo, int timeoutMs = 2000, int pollIntervalMs = 50)
         {
             var swTotal = Stopwatch.StartNew();
-            Libraries.PPLogReader.ClearSnapshot();
+            Libraries.PPLogReader.ClearSnapshotAck();
             int expectedGen = Libraries.PPLogReader.AllocateSnapshotGeneration();
+            int variantSetNo = Libraries.PPVariantValidationConfig.ActiveVariantSetNo();
             StartTask(projectId, taskId, attemptNo, expectedGen);
 
-            // VSTO 側は一定間隔（例: 500ms）で current_task を監視して snapshot を更新するため、短時間だけ待つ。
-            string snapshotPath = Libraries.PPLogReader.GetSnapshotPath();
+            // VSTO は current_task の SnapshotGen>0 を ACK 要求として扱い、ベースラインは触らない。
             var swWait = Stopwatch.StartNew();
             while (swWait.ElapsedMilliseconds < timeoutMs)
             {
                 try
                 {
-                    if (Libraries.PPLogReader.TryReadSnapshotMeta(snapshotPath, out int snapProjectId, out int snapTaskId, out int snapGen)
-                        && snapProjectId == projectId
-                        && snapTaskId == taskId
-                        && snapGen == expectedGen)
+                    if (Libraries.PPLogReader.TryReadSnapshotAckMeta(
+                            out int ackProjectId, out int ackTaskId, out int ackAttemptNo, out int ackGen, out int ackVariant)
+                        && Libraries.PPSnapshotLifecycle.IsMatchingAck(
+                            projectId, taskId, attemptNo, expectedGen, variantSetNo,
+                            ackProjectId, ackTaskId, ackAttemptNo, ackGen, ackVariant))
                     {
-                        PPGradingPerf.Log("StartTaskAndWaitForSnapshot.wait", swWait.ElapsedMilliseconds, $"P{projectId}-T{taskId} gen={expectedGen}");
+                        PPGradingPerf.Log("StartTaskAndWaitForSnapshot.wait", swWait.ElapsedMilliseconds, $"P{projectId}-T{taskId} ackGen={expectedGen}");
                         PPGradingPerf.Log("StartTaskAndWaitForSnapshot.total", swTotal.ElapsedMilliseconds, $"P{projectId}-T{taskId}");
                         return true;
                     }
@@ -121,7 +121,7 @@ namespace MOS_PowerPoint_app
                 catch { }
                 Thread.Sleep(pollIntervalMs);
             }
-            PPGradingPerf.Log("StartTaskAndWaitForSnapshot.wait", swWait.ElapsedMilliseconds, $"P{projectId}-T{taskId} gen={expectedGen} timeout {timeoutMs}ms");
+            PPGradingPerf.Log("StartTaskAndWaitForSnapshot.wait", swWait.ElapsedMilliseconds, $"P{projectId}-T{taskId} ackGen={expectedGen} timeout {timeoutMs}ms");
             PPGradingPerf.Log("StartTaskAndWaitForSnapshot.total", swTotal.ElapsedMilliseconds, $"P{projectId}-T{taskId}");
             return false;
         }
@@ -140,12 +140,21 @@ namespace MOS_PowerPoint_app
                     return false;
 
                 string snapshotPath = Libraries.PPLogReader.GetSnapshotPath();
-                if (!Libraries.PPLogReader.TryReadSnapshotMeta(snapshotPath, out int snapProjectId, out int snapTaskId, out int snapAttemptNo, out int snapGen))
-                    return false;
-                if (snapProjectId != curProjectId || snapTaskId != curTaskId || snapAttemptNo != attemptNo || snapGen != 0)
+                if (!Libraries.PPLogReader.TryReadSnapshotMeta(
+                        snapshotPath,
+                        out int snapProjectId,
+                        out int snapTaskId,
+                        out int snapAttemptNo,
+                        out int snapGen,
+                        out int snapVariant))
                     return false;
 
                 int variantSetNo = Libraries.PPVariantValidationConfig.ActiveVariantSetNo();
+                if (!Libraries.PPSnapshotLifecycle.IsMatchingEntryBaseline(
+                        curProjectId, curTaskId, attemptNo, variantSetNo,
+                        snapProjectId, snapTaskId, snapAttemptNo, snapGen, snapVariant))
+                    return false;
+
                 var exempt = Libraries.PPVariantValidationConfig.ResolveExemptFlags(variantSetNo, curProjectId, curTaskId);
                 List<string> errors;
                 lock (PowerPointCheckerCommon.PowerPointComInteropSync)

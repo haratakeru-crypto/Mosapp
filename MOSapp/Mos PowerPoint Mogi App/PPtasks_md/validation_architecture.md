@@ -41,22 +41,27 @@
     *   **役割**: アプリバーのUI制御。タスクが切り替わった際に `WriteCurrentTaskFile()` を呼び出し、現在のプロジェクト番号、タスク番号、および上記の `PPTaskValidationConfig` から取得した「免除フラグ」をセットで `%TEMP%\mos_ppt_current_task.txt` に書き込み、VSTOアドインにタスク開始を通知します。
 *   **`PowerPointGrader.cs`**
     *   **役割**: 「採点」ボタンが押下された際に呼ばれるメインの採点クラスです。
-    *   **詳細**: タスクごとのロジック（`PowerPointChecker1_X` など）を呼び出す前に、`PPLogReader.HasLoggedDestructiveError` → `FailsLogChecks` → `PPSnapshotChecker.CompareAndGetErrors` の順でチェックします。スナップショット比較で失敗した場合は `PPLogReader.AppendDestructiveErrors` で記録します。採点直前の再スナップショットには `SnapshotGen`（世代番号）を使用し、古い基準の再利用を防ぎます。
+    *   **詳細**: タスクごとのロジック（`PowerPointChecker1_X` など）を呼び出す前に、`PPLogReader.HasLoggedDestructiveError` → `FailsLogChecks` →（未確定時のみ）`PPSnapshotChecker.CompareAndGetErrors` の順でチェックします。スナップショット比較で失敗した場合は `PPLogReader.AppendDestructiveErrors` で記録します。
+    *   **採点 ACK**: `StartTaskAndWaitForSnapshot` は `SnapshotGen>0` で VSTO 応答（`mos_ppt_snapshot_ack.txt`）を待ちます。**課題開始時ベースラインはクリアも上書きもしません**。
+    *   **`skipFreshSnapshotCompare`**: 互換のため旧名を維持。true は「破壊判定が既に確定済み」（タスク離脱ログ＋開いているタスクの baseline 確定）を意味し、ACK 成否とは独立です。
 *   **`Libraries/PPSnapshotChecker.cs`**
     *   **役割**: リアルタイムのスナップショット比較エンジン。
-    *   **詳細**: `mos_ppt_snapshot.txt` （開始時の状態）を読み込み、現在の PowerPoint 上の「スライド数」「図形の数」「スライド単位の文字数」「総テキスト文字数（`TextFrame2`優先）」「アニメーション数」「図形の座標」を取得して比較します。免除フラグ（ExemptFlags）に加えて、`PPTaskValidationConfig` のタスク別デルタ判定（図形数/文字数）や既存図形変更数の上限判定を適用し、免除タスクでも指示外操作を検知します。
+    *   **詳細**: `mos_ppt_snapshot.txt` （**課題開始時ベースライン / SnapshotGen=0**）を読み込み、現在の PowerPoint 上の「スライド数」「図形の数」「スライド単位の文字数」「総テキスト文字数（`TextFrame2`優先）」「アニメーション数」「図形の座標」を取得して比較します。`VariantSetNo`・P/T/A・必要なら `PresentationKey` が一致しない場合は比較をスキップします。免除フラグ（ExemptFlags）に加えて、`PPTaskValidationConfig` / `PPVariantValidationConfig` のタスク別デルタ判定を適用します。
+*   **`Libraries/PPSnapshotLifecycle.cs`**
+    *   **役割**: ベースライン／ACK 照合の純粋関数（教材・類題共通）。
 *   **`Libraries/PPLogReader.cs`**
-    *   **役割**: VSTO側が吐き出した各種ログファイルやスナップショットファイルのパスを一元管理し、読み込みや削除の機能を提供します。
+    *   **役割**: VSTO側が吐き出した各種ログファイルやスナップショット／ACK ファイルのパスを一元管理し、読み込みや削除の機能を提供します。
 *   **`PowerPointProjectResetHelper.cs`**
     *   **役割**: プロジェクトのリセット機能。
-    *   **詳細**: リセットボタン押下時に、ファイルを初期状態に上書きするだけでなく、`mos_ppt_destructive_errors.log` （破壊的操作ログ）や `mos_ppt_snapshot.txt` （スナップショット）などを確実に削除（クリア）し、新しくクリーンな状態で記録を開始できるようにします。
+    *   **詳細**: リセットボタン押下時に、ファイルを初期状態に上書きするだけでなく、`mos_ppt_destructive_errors.log` ・ `mos_ppt_snapshot.txt` ・ `mos_ppt_snapshot_ack.txt` などを確実に削除（`ClearSnapshotArtifacts`）し、新しくクリーンな状態で記録を開始できるようにします。
 
 ### 3. VSTOアドイン側（PowerPoint常駐）のファイル
 *   **`PowerPointAddIn1/ThisAddIn.cs`**
     *   **役割**: PowerPointの裏で動き続ける監視プログラム。
     *   **詳細**: タイマーを使って `%TEMP%\mos_ppt_current_task.txt` を定期的に監視しています（`TaskFilePollTimer_Tick` / 500ms）。
-        *   **タスク遷移の検知**: タスク番号の切り替えを検知すると、まず「古いスナップショット」と「現在の状態」を比較し、不正操作があれば `mos_ppt_destructive_errors.log` に書き出します（`CheckAndLogDestructiveOperations`）。
-        *   **スナップショットの取得**: その後、「新しいタスクの開始時の状態」を正確に取得し、`mos_ppt_snapshot.txt` として保存し直します（`TakeUnifiedSnapshot`）。
+        *   **採点 ACK（SnapshotGen&gt;0）**: 作業タスク状態も課題開始時ベースラインも変更せず、`mos_ppt_snapshot_ack.txt` だけを書き込んで戻ります。
+        *   **タスク遷移の検知（SnapshotGen=0）**: タスク番号の切り替えを検知すると、まず「古いベースライン」と「現在の状態」を比較し、不正操作があれば `mos_ppt_destructive_errors.log` に書き出します（`CheckAndLogDestructiveOperations`）。
+        *   **スナップショットの取得**: その後、「新しいタスクの開始時の状態」を `mos_ppt_snapshot.txt` に保存します（`TakeUnifiedSnapshot`）。同一課題・試行への採点後再入場では既存ベースラインを保持し、完成後状態で上書きしません。
         *   **補助ログ監視**: 破壊的操作検知とは別に、印刷設定・グレースケール・音声設定・キオスク設定・レイアウト複製をポーリングし、タスク判定用ログを出力します。
 
 ---
@@ -65,13 +70,17 @@
 
 *   **`mos_ppt_current_task.txt`**
     *   現在実行中のタスク情報をアプリが書き込み、VSTOが読み取るためのファイル。
-    *   **フォーマット**: `[ProjectId],[TaskId],[ExemptFlags(整数)]`
+    *   **フォーマット**: `ProjectId,TaskId,ExemptFlags,AttemptNo,SnapshotGen`（5項目固定）
+    *   **SnapshotGen=0**: UI の課題作業／ベースライン取得。**SnapshotGen&gt;0**: 採点 ACK 要求（ベースライン非更新）。
 *   **`mos_ppt_snapshot.txt`**
-    *   VSTOがタスク開始時に記録したプレゼン状態の各種データ。
-    *   **内容**: スライド数、総文字数、スライドごとの図形数、一部の図形の座標など。
+    *   VSTOが**課題開始時**に記録したプレゼン状態のベースライン（常に `SnapshotGen:0`）。
+    *   **内容**: VariantSetNo、PresentationKey、スライド数、SlideNames、総文字数、スライドごとの図形数／文字数、AnimationCounts、図形座標など。
+*   **`mos_ppt_snapshot_ack.txt`**
+    *   採点時の VSTO 応答確認専用。ベースラインとは別ファイル。
+    *   **内容**: TaskId、AttemptNo、SnapshotGen、VariantSetNo。
 *   **`mos_ppt_destructive_errors.log`**
     *   タスクの切り替え時に、VSTOが検知した「破壊的操作（エラー）」を記録するファイル。
-    *   **フォーマット**: `[ProjectId],[TaskId]:エラー詳細1 | エラー詳細2 ...`
+    *   **フォーマット**: `[ProjectId],[TaskId]:エラー詳細1 | エラー詳細2 ...`（類題は `V{set},P,T,A:` プレフィックス）
     *   アプリ側（`PowerPointGrader`）はこのファイル内に現在のタスクの記録が含まれていないかをチェックします。
 
 ---

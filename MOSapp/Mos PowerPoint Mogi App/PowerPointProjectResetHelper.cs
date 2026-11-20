@@ -20,7 +20,7 @@ namespace MOS_PowerPoint_app
             PPLogReader.ClearTaskEvidenceForProject(projectId);
             PPLogReader.ClearCurrentTaskFile();
             PPLogReader.ClearDestructiveLogForProject(projectId, 0);
-            PPLogReader.ClearSnapshot();
+            PPLogReader.ClearSnapshotArtifacts();
             PPTaskAttemptRegistry.ClearProject(projectId, 0);
 
             string projectFilePath = PowerPointDataPathHelper.GetWorkingProjectPath(groupId, projectId);
@@ -127,7 +127,7 @@ namespace MOS_PowerPoint_app
             PPLogReader.ClearTaskEvidenceForProject(projectId);
             PPLogReader.ClearCurrentTaskFile();
             PPLogReader.ClearDestructiveLogForProject(projectId, variantSetNo);
-            PPLogReader.ClearSnapshot();
+            PPLogReader.ClearSnapshotArtifacts();
             PPTaskAttemptRegistry.ClearProject(projectId, variantSetNo);
 
             string templatePath = PowerPointDataPathHelper.FindVariantTemplateFile(groupId, projectId, variantSetNo);

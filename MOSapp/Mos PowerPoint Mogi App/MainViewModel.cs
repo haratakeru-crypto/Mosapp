@@ -748,8 +748,8 @@ namespace MOS_PowerPoint_app
                     return;
                 }
 
-                grader.LogOpenTaskBaselineDiffOnce(CurrentProject.ProjectId);
-                Libraries.PPLogReader.ClearSnapshot();
+                // 開いているタスクの破壊判定を確定。課題開始時ベースラインは消さない。
+                bool destructiveConfirmed = grader.LogOpenTaskBaselineDiffOnce(CurrentProject.ProjectId);
 
                 // 開いたまま採点するとき、離脱境界を通っていない現在タスクの証跡を先に確定する。
                 Libraries.PPLogReader.RequestOpenTaskEvidenceFlush(CurrentProject.ProjectId);
@@ -764,8 +764,9 @@ namespace MOS_PowerPoint_app
                     {
                         int attemptNo = Libraries.PPTaskAttemptRegistry.GetAttempt(CurrentProject.ProjectId, task.TaskId);
                         Libraries.PowerPointScoreExplanation.ClearCheckerReason();
+                        // destructiveConfirmed=true なら再比較スキップ（他タスクは離脱時ログを利用）。
                         passed = grader.GradeTask(
-                            CurrentProject.ProjectId, task.TaskId, attemptNo, false, false,
+                            CurrentProject.ProjectId, task.TaskId, attemptNo, false, destructiveConfirmed,
                             out bool gateFailed, out List<string> gateActions);
                         failReason = Libraries.PowerPointScoreExplanation.ResolveFailReason(
                             passed, gateFailed, gateActions);

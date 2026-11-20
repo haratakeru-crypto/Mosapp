@@ -58,17 +58,18 @@ namespace Libraries
                 return errors;
             }
 
-            // 重要：現在採点中のタスクと、スナップショットが取られたタスクが一致する場合のみチェックを行う。
-            if (snapshot.ProjectId != projectId || snapshot.TaskId != taskId)
+            // 課題開始時ベースライン（SnapshotGen=0）かつ教材／類題・P/T/A が一致する場合のみ比較する。
+            if (!PPSnapshotLifecycle.IsMatchingEntryBaseline(
+                    projectId, taskId, attemptNo, effectiveVariantSetNo,
+                    snapshot.ProjectId, snapshot.TaskId, snapshot.AttemptNo, snapshot.SnapshotGen, snapshot.VariantSetNo))
             {
-                System.Diagnostics.Debug.WriteLine($"[Validation] ID Mismatch (Skipping): Snapshot={snapshot.ProjectId}-{snapshot.TaskId}, Grading={projectId}-{taskId}");
-                PPGradingPerf.Log("PPSnapshotChecker.CompareAndGetErrors", swTotal.ElapsedMilliseconds, $"skipped id mismatch snap={snapshot.ProjectId}-{snapshot.TaskId}");
-                return errors;
-            }
-            if (attemptNo >= 1 && snapshot.AttemptNo >= 1 && snapshot.AttemptNo != attemptNo)
-            {
-                System.Diagnostics.Debug.WriteLine($"[Validation] Attempt Mismatch (Skipping): Snapshot={snapshot.ProjectId}-{snapshot.TaskId}-{snapshot.AttemptNo}, Grading={projectId}-{taskId}-{attemptNo}");
-                PPGradingPerf.Log("PPSnapshotChecker.CompareAndGetErrors", swTotal.ElapsedMilliseconds, $"skipped attempt mismatch snapA={snapshot.AttemptNo}");
+                System.Diagnostics.Debug.WriteLine(
+                    $"[Validation] Baseline Mismatch (Skipping): Snapshot={snapshot.ProjectId}-{snapshot.TaskId}-A{snapshot.AttemptNo}-G{snapshot.SnapshotGen}-V{snapshot.VariantSetNo}, " +
+                    $"Grading={projectId}-{taskId}-A{attemptNo}-V{effectiveVariantSetNo}");
+                PPGradingPerf.Log(
+                    "PPSnapshotChecker.CompareAndGetErrors",
+                    swTotal.ElapsedMilliseconds,
+                    $"skipped baseline mismatch snap={snapshot.ProjectId}-{snapshot.TaskId}");
                 return errors;
             }
             System.Diagnostics.Debug.WriteLine($"[Validation] Starting Check for Project{projectId} Task{taskId}");
@@ -90,6 +91,18 @@ namespace Libraries
                     pres = pptApp.ActivePresentation;
                     if (pres == null) return errors;
                     try { perfSlideCount = pres.Slides.Count; } catch { }
+                    string currentPresentationKey = string.Empty;
+                    try { currentPresentationKey = pres.FullName ?? string.Empty; } catch { }
+                    if (!PPSnapshotLifecycle.IsMatchingPresentationKey(snapshot.PresentationKey, currentPresentationKey))
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            $"[Validation] Presentation Mismatch (Skipping): snap={snapshot.PresentationKey}, current={currentPresentationKey}");
+                        PPGradingPerf.Log(
+                            "PPSnapshotChecker.CompareAndGetErrors",
+                            swTotal.ElapsedMilliseconds,
+                            "skipped presentation mismatch");
+                        return errors;
+                    }
                     int currentSlideCount = pres.Slides.Count;
 
                     // 1. スライド数の比較（類題は教材 P1 挿入マッピングを使わない）
@@ -368,6 +381,9 @@ namespace Libraries
             public int ProjectId;
             public int TaskId;
             public int AttemptNo = 1;
+            public int SnapshotGen;
+            public int VariantSetNo;
+            public string PresentationKey = string.Empty;
             public int SlidesCount;
             public List<string> SlideNames = new List<string>();
             public Dictionary<int, int> ShapesCounts = new Dictionary<int, int>();
@@ -405,6 +421,16 @@ namespace Libraries
                         case "AttemptNo":
                             int.TryParse(value, out data.AttemptNo);
                             if (data.AttemptNo < 1) data.AttemptNo = 1;
+                            break;
+                        case "SnapshotGen":
+                            int.TryParse(value, out data.SnapshotGen);
+                            break;
+                        case "VariantSetNo":
+                            int.TryParse(value, out data.VariantSetNo);
+                            if (data.VariantSetNo < 0) data.VariantSetNo = 0;
+                            break;
+                        case "PresentationKey":
+                            data.PresentationKey = value ?? string.Empty;
                             break;
                         case "SlidesCount":
                             int.TryParse(value, out data.SlidesCount);

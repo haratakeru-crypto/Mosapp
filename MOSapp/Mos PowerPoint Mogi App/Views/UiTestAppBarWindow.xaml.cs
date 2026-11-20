@@ -1162,17 +1162,22 @@ namespace MOS_PowerPoint_app.Views
                             string failReason = "";
                             try
                             {
-                                // スナップショット ID Mismatch を防ぐため、採点前に current_task を更新し、
-                                // VSTO 側の snapshot 更新を短時間待ってから GradeTask を呼ぶ。
+                                // VSTO ACK を待つ（課題開始時ベースラインは上書きしない）。
+                                // 破壊判定スキップは ACK 成否と独立し、採点前の baseline 確定結果だけを見る。
                                 int attemptNo = Libraries.PPTaskAttemptRegistry.GetAttempt(project.ProjectId, task.TaskId);
-                                bool snapshotReady = grader.StartTaskAndWaitForSnapshot(project.ProjectId, task.TaskId, attemptNo, 2000, 50);
+                                bool ackReady = grader.StartTaskAndWaitForSnapshot(project.ProjectId, task.TaskId, attemptNo, 2000, 50);
+                                if (!ackReady)
+                                {
+                                    System.Diagnostics.Debug.WriteLine(
+                                        $"[ScoreAllProjects] VSTO ACK timeout P{project.ProjectId}-T{task.TaskId} (destructiveConfirmed={allowSnapshotSkip})");
+                                }
                                 Libraries.PowerPointScoreExplanation.ClearCheckerReason();
                                 passed = grader.GradeTask(
                                     project.ProjectId,
                                     task.TaskId,
                                     attemptNo,
                                     batchScoring: true,
-                                    skipFreshSnapshotCompare: allowSnapshotSkip && snapshotReady,
+                                    skipFreshSnapshotCompare: allowSnapshotSkip,
                                     out bool gateFailed,
                                     out List<string> gateActions);
                                 failReason = Libraries.PowerPointScoreExplanation.ResolveFailReason(
@@ -3653,7 +3658,7 @@ namespace MOS_PowerPoint_app.Views
                 if (result == MessageBoxResult.Yes)
                 {
                     // リセット前にスナップショットをクリアし、アドイン側に再取得を促す
-                    Libraries.PPLogReader.ClearSnapshot();
+                    Libraries.PPLogReader.ClearSnapshotArtifacts();
                     ResetProject(_groupId, _currentProjectId);
                     PowerPointChecker1_1.ResetTask4SlideDeletionState();
                     MessageBox.Show("プロジェクトをリセットしました。", "リセット完了", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -4447,6 +4452,20 @@ namespace MOS_PowerPoint_app.Views
                     return;
                 }
 
+                bool destructiveConfirmed = false;
+                try
+                {
+                    using (var baselineGrader = new PowerPointGrader())
+                    {
+                        if (baselineGrader.Connect())
+                            destructiveConfirmed = baselineGrader.LogOpenTaskBaselineDiffOnce(_currentProjectId);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine("[RetryAttempt] LogOpenTaskBaselineDiffOnce: " + ex.Message);
+                }
+
                 foreach (var key in keysToScore)
                 {
                     if (!TryParseTaskKey(key, out int projectId, out int taskId))
@@ -4467,8 +4486,12 @@ namespace MOS_PowerPoint_app.Views
                             {
                                 grader.StartTaskAndWaitForSnapshot(projectId, taskId, attemptNo, 2000, 50);
                                 Libraries.PowerPointScoreExplanation.ClearCheckerReason();
+                                // 開いているタスクは採点前確定済み。他タスクは離脱時ログまたはベースライン再比較。
+                                bool skipCompare = destructiveConfirmed
+                                    && projectId == _currentProjectId
+                                    && taskId == _currentTaskId;
                                 passed = grader.GradeTask(
-                                    projectId, taskId, attemptNo, false, false,
+                                    projectId, taskId, attemptNo, false, skipCompare,
                                     out bool gateFailed, out List<string> gateActions);
                                 if (!_isVariantMode)
                                 {
