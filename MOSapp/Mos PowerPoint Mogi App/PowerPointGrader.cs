@@ -178,6 +178,9 @@ namespace MOS_PowerPoint_app
             return GradeTask(projectId, taskId, 1);
         }
 
+        /// <param name="skipFreshSnapshotCompare">
+        /// 互換のため旧名を維持。true のとき課題開始時ベースライン再比較をスキップする（比較済みであり、単独ではゲート失敗を意味しない）。
+        /// </param>
         public bool GradeTask(int projectId, int taskId, int attemptNo, bool batchScoring = false, bool skipFreshSnapshotCompare = false)
         {
             return GradeTask(
@@ -187,6 +190,10 @@ namespace MOS_PowerPoint_app
 
         /// <summary>
         /// 採点し、ゲート失敗時は学生向け動作名を gateStudentActions に載せる。
+        /// ゲート優先順位（過去ログ → 禁止 Op → スナップショット）と短絡は維持しつつ、
+        /// ゲート失敗後も COM チェッカーを実行して詳細理由を回収する。
+        /// skipFreshSnapshotCompare=true は再比較不要（比較済み）を意味し、単独ではゲート失敗にしない。
+        /// 最終結果は !gateFailed &amp;&amp; comResult。
         /// </summary>
         public bool GradeTask(
             int projectId,
@@ -205,7 +212,7 @@ namespace MOS_PowerPoint_app
 
             var sw = Stopwatch.StartNew();
             int variantSetNo = Libraries.PPVariantValidationConfig.ActiveVariantSetNo();
-            // 1. 過去の破壊的操作ログのチェック（教材 / 類題をキー分離）
+            // 1. 過去の破壊的操作ログ（教材 / 類題をキー分離）。ヒット時は後続ゲートを検査せず COM へ進む。
             if (PPLogReader.HasLoggedDestructiveError(projectId, taskId, attemptNo, variantSetNo))
             {
                 foreach (string token in PPLogReader.GetLoggedDestructiveErrorTokens(
@@ -214,58 +221,54 @@ namespace MOS_PowerPoint_app
                     AddGateAction(gateStudentActions, PowerPointScoreExplanation.DescribeSnapshotOrGateToken(token));
                 }
                 gateFailed = true;
-                System.Diagnostics.Debug.WriteLine($"[Grader] Task {projectId}-{taskId} FAILED due to logged destructive operation.");
+                System.Diagnostics.Debug.WriteLine($"[Grader] Task {projectId}-{taskId} gate FAILED (logged destructive); continuing to COM for detail reason.");
                 if (projectId == 1 && taskId == 1)
-                    Debug.WriteLine("[Task1-1] GradeTask: FAIL early exit (logged destructive operation)");
-                PPGradingPerf.Log("GradeTask.HasLoggedDestructiveError", sw.ElapsedMilliseconds, $"P{projectId}-T{taskId}");
-                PPGradingPerf.Log("GradeTask.total", swGradeTotal.ElapsedMilliseconds, $"P{projectId}-T{taskId} early exit");
-                return false;
+                    Debug.WriteLine("[Task1-1] GradeTask: gate FAIL (logged destructive), continuing to COM");
+                PPGradingPerf.Log("GradeTask.HasLoggedDestructiveError", sw.ElapsedMilliseconds, $"P{projectId}-T{taskId} gateFailed");
             }
-            PPGradingPerf.Log("GradeTask.HasLoggedDestructiveError", sw.ElapsedMilliseconds, $"P{projectId}-T{taskId}");
-
-            sw.Restart();
-            var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "RibbonCommand" };
-            var disallowedOps = PPLogReader.CollectDisallowedOperationTypes(projectId, taskId, attemptNo, allowed);
-            if (disallowedOps.Count > 0)
+            else
             {
-                foreach (string opType in disallowedOps)
-                    AddGateAction(gateStudentActions, PowerPointScoreExplanation.DescribeOperationType(opType));
-                gateFailed = true;
-                if (projectId == 1 && taskId == 1)
-                    Debug.WriteLine("[Task1-1] GradeTask: FAIL early exit (disallowed log operations)");
-                PPGradingPerf.Log("GradeTask.FailsLogChecks", sw.ElapsedMilliseconds, $"P{projectId}-T{taskId} failed");
-                PPGradingPerf.Log("GradeTask.total", swGradeTotal.ElapsedMilliseconds, $"P{projectId}-T{taskId} early exit");
-                return false;
-            }
-            PPGradingPerf.Log("GradeTask.FailsLogChecks", sw.ElapsedMilliseconds, $"P{projectId}-T{taskId}");
+                PPGradingPerf.Log("GradeTask.HasLoggedDestructiveError", sw.ElapsedMilliseconds, $"P{projectId}-T{taskId}");
 
-            // 2. スナップショット比較と COM 採点を同一ロックで実行（閉じる処理とスナップショット COM の間に割り込まれないようにする）
+                // 2. 禁止 Op。ヒット時はスナップショット比較をせず COM へ進む。
+                sw.Restart();
+                var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "RibbonCommand" };
+                var disallowedOps = PPLogReader.CollectDisallowedOperationTypes(projectId, taskId, attemptNo, allowed);
+                if (disallowedOps.Count > 0)
+                {
+                    foreach (string opType in disallowedOps)
+                        AddGateAction(gateStudentActions, PowerPointScoreExplanation.DescribeOperationType(opType));
+                    gateFailed = true;
+                    if (projectId == 1 && taskId == 1)
+                        Debug.WriteLine("[Task1-1] GradeTask: gate FAIL (disallowed ops), continuing to COM");
+                    PPGradingPerf.Log("GradeTask.FailsLogChecks", sw.ElapsedMilliseconds, $"P{projectId}-T{taskId} gateFailed");
+                }
+                else
+                {
+                    PPGradingPerf.Log("GradeTask.FailsLogChecks", sw.ElapsedMilliseconds, $"P{projectId}-T{taskId}");
+                }
+            }
+
+            // 3. スナップショット比較と COM 採点を同一ロックで実行（閉じる処理とスナップショット COM の間に割り込まれないようにする）
             sw.Restart();
             var exemptFlags = Libraries.PPVariantValidationConfig.ResolveExemptFlags(variantSetNo, projectId, taskId);
             bool comResult = false;
             lock (PowerPointCheckerCommon.PowerPointComInteropSync)
             {
-                bool snapshotMatched = skipFreshSnapshotCompare
-                    && Libraries.PPLogReader.TryReadSnapshotMeta(
-                        Libraries.PPLogReader.GetSnapshotPath(),
-                        out int snapProjectId,
-                        out int snapTaskId,
-                        out int snapAttemptNo,
-                        out int snapGen)
-                    && snapProjectId == projectId
-                    && snapTaskId == taskId
-                    && snapAttemptNo == attemptNo
-                    && snapGen > 0;
-                if (snapshotMatched)
+                // ゲート既失敗、または比較済みスキップ指定のときだけ再比較しない。
+                bool skipDestructiveCompare = gateFailed || skipFreshSnapshotCompare;
+                if (skipDestructiveCompare)
                 {
-                    PPGradingPerf.Log("GradeTask.PPSnapshotCompareSkipped", sw.ElapsedMilliseconds, $"P{projectId}-T{taskId}");
+                    string skipReason = gateFailed
+                        ? "gateAlreadyFailed"
+                        : "compareAlreadyDone";
+                    PPGradingPerf.Log("GradeTask.PPSnapshotCompareSkipped", sw.ElapsedMilliseconds, $"P{projectId}-T{taskId} {skipReason}");
                 }
                 else
                 {
-                    string fallback = skipFreshSnapshotCompare ? " fallback" : string.Empty;
                     var destructiveErrors = Libraries.PPSnapshotChecker.CompareAndGetErrors(
                         projectId, taskId, attemptNo, exemptFlags, variantSetNo);
-                    PPGradingPerf.Log("GradeTask.PPSnapshotCompare", sw.ElapsedMilliseconds, $"P{projectId}-T{taskId}{fallback}");
+                    PPGradingPerf.Log("GradeTask.PPSnapshotCompare", sw.ElapsedMilliseconds, $"P{projectId}-T{taskId}");
                     if (projectId == 1 && taskId == 1)
                     {
                         LogTask1_1SnapshotContext(destructiveErrors);
@@ -281,13 +284,10 @@ namespace MOS_PowerPoint_app
                         gateFailed = true;
                         if (projectId == 1 && taskId == 1)
                         {
-                            Debug.WriteLine($"[Task1-1] GradeTask: FAIL early exit (snapshot errors={destructiveErrors.Count}, COM not run)");
+                            Debug.WriteLine($"[Task1-1] GradeTask: gate FAIL (snapshot errors={destructiveErrors.Count}), continuing to COM");
                         }
-                        PPGradingPerf.Log("GradeTask.total", swGradeTotal.ElapsedMilliseconds, $"P{projectId}-T{taskId} early exit snapshot errors");
-                        return false;
                     }
-
-                    if (projectId == 1 && taskId == 1)
+                    else if (projectId == 1 && taskId == 1)
                     {
                         Debug.WriteLine("[Task1-1] GradeTask: snapshot OK, reaching COM checker");
                     }
@@ -307,12 +307,17 @@ namespace MOS_PowerPoint_app
                 {
                     PPLogReader.ClearGradingContext();
                 }
-                PPGradingPerf.Log("GradeTask.ComChecker", sw.ElapsedMilliseconds, $"P{projectId}-T{taskId} pass={comResult}");
+                PPGradingPerf.Log("GradeTask.ComChecker", sw.ElapsedMilliseconds, $"P{projectId}-T{taskId} pass={comResult} gateFailed={gateFailed}");
                 if (projectId == 1 && taskId == 1)
-                    Debug.WriteLine($"[Task1-1] GradeTask: COM result={(comResult ? "PASS" : "FAIL")}");
+                    Debug.WriteLine($"[Task1-1] GradeTask: COM result={(comResult ? "PASS" : "FAIL")} gateFailed={gateFailed}");
             }
-            PPGradingPerf.Log("GradeTask.total", swGradeTotal.ElapsedMilliseconds, $"P{projectId}-T{taskId} pass={comResult}");
-            return comResult;
+
+            bool finalPassed = !gateFailed && comResult;
+            PPGradingPerf.Log(
+                "GradeTask.total",
+                swGradeTotal.ElapsedMilliseconds,
+                $"P{projectId}-T{taskId} pass={finalPassed} gateFailed={gateFailed} com={comResult}");
+            return finalPassed;
         }
 
         private static void AddGateAction(List<string> actions, string action)

@@ -23,6 +23,9 @@
    - **② 許可外ログ操作**: `PPLogReader.HasDisallowedOperations`
    - **③ スナップショット比較**: `PPSnapshotChecker.CompareAndGetErrors(project, task, attempt, flags)` — 失敗時は `PPLogReader.AppendDestructiveErrors` で記録
    - **④ COM 採点**: `PowerPointChecker1_X`
+   - ①〜③の優先順位と短絡は維持する（過去ログありなら②③を追加実行しない、禁止 Op ありなら③を追加実行しない）。
+   - 教材 PP ではゲート失敗後も **④ COM 採点を実行**し、要件ミスの詳細理由と破壊的理由を併記する（最終正誤は `!gateFailed && comResult`）。
+   - 類題（`PowerPointVariantScoring`）は独自ゲートで早期終了する現行仕様のまま（併記対象外）。
 
 ---
 
