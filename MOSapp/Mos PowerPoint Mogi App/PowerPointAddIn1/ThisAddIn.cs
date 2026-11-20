@@ -10,6 +10,7 @@ using Libraries;
 using Libraries.Group1;
 using PowerPoint = Microsoft.Office.Interop.PowerPoint;
 using Office = Microsoft.Office.Core;
+using PptShape = Microsoft.Office.Interop.PowerPoint.Shape;
 
 namespace PowerPointAddIn1
 {
@@ -17,7 +18,11 @@ namespace PowerPointAddIn1
     {
         private static readonly string CurrentTaskFilePath = Path.Combine(Path.GetTempPath(), "mos_ppt_current_task.txt");
         private static readonly string EvidenceFlushRequestPath = Path.Combine(Path.GetTempPath(), "mos_ppt_flush_evidence.txt");
+        /// <summary>採点 ACK（PPLogReader.GetSnapshotAckPath と同一）。課題開始時ベースラインとは分離。</summary>
+        private static readonly string SnapshotAckFilePath = Path.Combine(Path.GetTempPath(), "mos_ppt_snapshot_ack.txt");
         private const int CurrentTaskFieldCount = 5;
+        /// <summary>最後に書き込んだ ACK 世代（同一 gen の重複書込を避ける）。</summary>
+        private int _lastAckedSnapshotGen;
 
         /// <summary>
         /// current_task を読み取る（PPLogReader と同一条件: 5項目固定・途中書き込みは無視）。
@@ -300,10 +305,24 @@ namespace PowerPointAddIn1
                     _currentTaskTaskId = -1;
                     _currentTaskAttemptNo = 1;
                     _currentSnapshotGen = 0;
+                    _lastAckedSnapshotGen = 0;
                     return;
                 }
                 if (!TryReadCurrentTaskFromFile(CurrentTaskFilePath, out int projectId, out int taskId, out int exemptFlags, out int attemptNo, out int snapshotGen))
                     return;
+
+                // 採点 ACK 要求（SnapshotGen>0）: 作業タスク状態・課題開始時ベースラインは一切変更しない。
+                if (snapshotGen > 0)
+                {
+                    if (snapshotGen != _lastAckedSnapshotGen)
+                    {
+                        WriteSnapshotAckFile(projectId, taskId, attemptNo, snapshotGen, ReadActiveVariantSetNo());
+                        _lastAckedSnapshotGen = snapshotGen;
+                        System.Diagnostics.Debug.WriteLine(
+                            $"[SnapshotAck] wrote P{projectId}-T{taskId}-A{attemptNo} gen={snapshotGen}");
+                    }
+                    return;
+                }
 
                 bool forceSnapshot = !File.Exists(SnapshotFilePath);
 
@@ -311,8 +330,11 @@ namespace PowerPointAddIn1
                     || taskId != _currentTaskTaskId
                     || attemptNo != _currentTaskAttemptNo;
 
+                // 同一課題・試行の gen=0 再入場（採点後の EndScoringSession 等）では、
+                // 既存の課題開始時ベースラインを保持し、完成後状態で上書きしない。
                 if (!taskIdentityChanged
-                    && snapshotGen == _currentSnapshotGen
+                    && snapshotGen == 0
+                    && _currentSnapshotGen == 0
                     && !forceSnapshot)
                     return;
 
@@ -324,8 +346,8 @@ namespace PowerPointAddIn1
                 }
 
                 // 新しいタスクを開始する前に、直前のタスクの破壊的操作チェックを行う
-                // ※ project-task-attempt が変わったときのみ（SnapshotGen だけの再取得では比較しない）
-                // ※ SnapshotGen が 0→0 の通常 UI 遷移のみ（採点中/採点直後の gen>0 混線では比較しない）
+                // ※ project-task-attempt が変わったときのみ
+                // ※ SnapshotGen が 0→0 の通常 UI 遷移のみ
                 // ※ プロジェクトIDが変わる場合は、比較対象のプレゼンテーションが異なるためスキップする
                 if (taskIdentityChanged
                     && _currentTaskProjectId != -1
@@ -344,7 +366,7 @@ namespace PowerPointAddIn1
                 _currentTaskTaskId = taskId;
                 _currentTaskExemptFlags = exemptFlags;
                 _currentTaskAttemptNo = attemptNo;
-                _currentSnapshotGen = snapshotGen;
+                _currentSnapshotGen = 0;
                 if (!(projectId == 1 && taskId == 2)) _task1_2Logged = false;
                 if (!(projectId == 1 && taskId == 3)) _task1_3Logged = false;
                 if (!(projectId == 3 && taskId == 1)) _taskV1_3_1Logged = false;
@@ -453,13 +475,51 @@ namespace PowerPointAddIn1
         {
             try
             {
+                // 課題開始時ベースライン専用。採点 ACK（gen>0）経路からは呼ばない。
                 var status = CaptureCurrentStatus(CurrentTaskProjectId, CurrentTaskTaskId);
                 if (status == null) return;
+                status.SnapshotGen = 0;
+                status.VariantSetNo = ReadActiveVariantSetNo();
                 SaveSnapshot(status);
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine("[TakeSnapshot] " + ex.Message);
+            }
+        }
+
+        /// <summary>採点 ACK を原子的に書き込む（PPLogReader.WriteSnapshotAck と同形式）。</summary>
+        private static void WriteSnapshotAckFile(
+            int projectId, int taskId, int attemptNo, int snapshotGen, int variantSetNo)
+        {
+            try
+            {
+                if (attemptNo < 1) attemptNo = 1;
+                if (snapshotGen < 1) return;
+                if (variantSetNo < 0) variantSetNo = 0;
+                string content =
+                    $"TaskId:{projectId},{taskId}\n" +
+                    $"AttemptNo:{attemptNo}\n" +
+                    $"SnapshotGen:{snapshotGen}\n" +
+                    $"VariantSetNo:{variantSetNo}\n";
+                string tempPath = SnapshotAckFilePath + ".tmp";
+                File.WriteAllText(tempPath, content, new UTF8Encoding(false));
+                try
+                {
+                    if (File.Exists(SnapshotAckFilePath))
+                        File.Replace(tempPath, SnapshotAckFilePath, null);
+                    else
+                        File.Move(tempPath, SnapshotAckFilePath);
+                }
+                catch
+                {
+                    try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+                    throw;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("[WriteSnapshotAckFile] " + ex.Message);
             }
         }
 
@@ -472,7 +532,15 @@ namespace PowerPointAddIn1
                 try { pres = Application.ActivePresentation; } catch { }
                 if (pres == null) return null;
 
-                var data = new SnapshotData { ProjectId = pid, TaskId = tid, AttemptNo = _currentTaskAttemptNo, SnapshotGen = _currentSnapshotGen };
+                var data = new SnapshotData
+                {
+                    ProjectId = pid,
+                    TaskId = tid,
+                    AttemptNo = _currentTaskAttemptNo,
+                    SnapshotGen = 0,
+                    VariantSetNo = ReadActiveVariantSetNo()
+                };
+                try { data.PresentationKey = pres.FullName ?? string.Empty; } catch { data.PresentationKey = string.Empty; }
                 var slides = pres.Slides;
                 if (slides != null)
                 {
@@ -672,26 +740,27 @@ namespace PowerPointAddIn1
                 return actualDelta == 0 || actualDelta == 1;
             }
 
-            // P3-6: allow 0 or +3.
+            // P3-6: allow 0..+3（途中の1〜2件挿入は破壊にせずチェッカー詳細理由へ）。
             if (projectId == 3 && taskId == 6)
             {
-                return actualDelta == 0 || actualDelta == 3;
+                return actualDelta >= 0 && actualDelta <= 3;
             }
 
-            // P3-7: Slide 2: allow 0 or +2. Slide 1: allow 0 or +1 (section zoom side effect).
+            // P3-7: Slide 2: allow 0..+2（1件だけ=+1 は破壊にせず。正答2件=+2）。
+            // Slide 1: allow 0 or +1 (section zoom side effect).
             if (projectId == 3 && taskId == 7 && slideIndex == 2)
             {
-                return actualDelta == 0 || actualDelta == 2;
+                return actualDelta >= 0 && actualDelta <= 2;
             }
             if (projectId == 3 && taskId == 7 && slideIndex == 1)
             {
                 return actualDelta == 0 || actualDelta == 1;
             }
 
-            // P5-5: Slide 6 only: allow 0 or -2.
+            // P5-5: Slide 6 only: allow 0..-2（2つグループ=-1 は破壊にせず。正答3つ=-2）。
             if (projectId == 5 && taskId == 5 && slideIndex == 6)
             {
-                return actualDelta == 0 || actualDelta == -2;
+                return actualDelta <= 0 && actualDelta >= -2;
             }
 
             return actualDelta == allowedDelta;
@@ -712,11 +781,11 @@ namespace PowerPointAddIn1
             }
             if (projectId == 3 && taskId == 6)
             {
-                return $"不正な図形操作: スライド {slideIndex} で指示外の図形の増減が検知されました（許容: 図形数の変化は 0 または +3、実際の変化: {actualDelta}）";
+                return $"不正な図形操作: スライド {slideIndex} で指示外の図形の増減が検知されました（許容: 図形数の変化は 0〜+3、実際の変化: {actualDelta}）";
             }
             if (projectId == 3 && taskId == 7 && slideIndex == 2)
             {
-                return $"不正な図形操作: スライド {slideIndex} で指示外の図形の増減が検知されました（許容: 図形数の変化は 0 または +2、実際の変化: {actualDelta}）";
+                return $"不正な図形操作: スライド {slideIndex} で指示外の図形の増減が検知されました（許容: 図形数の変化は 0〜+2、実際の変化: {actualDelta}）";
             }
             if (projectId == 3 && taskId == 7 && slideIndex == 1)
             {
@@ -724,7 +793,7 @@ namespace PowerPointAddIn1
             }
             if (projectId == 5 && taskId == 5 && slideIndex == 6)
             {
-                return $"不正な図形操作: スライド {slideIndex} で指示外の図形の増減が検知されました（許容: 図形数の変化は 0 または -2、実際の変化: {actualDelta}）";
+                return $"不正な図形操作: スライド {slideIndex} で指示外の図形の増減が検知されました（許容: 図形数の変化は 0〜-2、実際の変化: {actualDelta}）";
             }
             return $"不正な図形操作: スライド {slideIndex} で指示外の図形の増減が検知されました（期待される変化数: {allowedDelta}、実際: {actualDelta}）";
         }
@@ -975,12 +1044,17 @@ namespace PowerPointAddIn1
         {
             try
             {
+                // 課題開始時ベースライン専用（常に SnapshotGen=0）。
                 StringBuilder sb = new StringBuilder();
                 sb.AppendLine($"TaskId:{data.ProjectId},{data.TaskId}");
                 sb.AppendLine($"AttemptNo:{data.AttemptNo}");
-                if (data.SnapshotGen > 0)
-                    sb.AppendLine($"SnapshotGen:{data.SnapshotGen}");
+                sb.AppendLine("SnapshotGen:0");
+                sb.AppendLine($"VariantSetNo:{data.VariantSetNo}");
+                if (!string.IsNullOrEmpty(data.PresentationKey))
+                    sb.AppendLine($"PresentationKey:{data.PresentationKey}");
                 sb.AppendLine($"SlidesCount:{data.SlidesCount}");
+                if (data.SlideNames != null && data.SlideNames.Count > 0)
+                    sb.AppendLine($"SlideNames:{string.Join("|", data.SlideNames)}");
                 sb.AppendLine($"TotalTextLength:{data.TotalTextLength}");
                 
                 var shapeCountsStr = string.Join("|", data.ShapesCounts.Select(x => $"{x.Key}:{x.Value}"));
@@ -988,6 +1062,12 @@ namespace PowerPointAddIn1
 
                 var textLengthsStr = string.Join("|", data.SlideTextLengths.Select(x => $"{x.Key}:{x.Value}"));
                 sb.AppendLine($"SlideTextLengths:{textLengthsStr}");
+
+                if (data.AnimationCounts != null && data.AnimationCounts.Count > 0)
+                {
+                    var animStr = string.Join("|", data.AnimationCounts.Select(x => $"{x.Key}:{x.Value}"));
+                    sb.AppendLine($"AnimationCounts:{animStr}");
+                }
 
                 var posList = data.ShapePositions.Select(x => $"{x.Key}:{x.Value.Item1},{x.Value.Item2},{x.Value.Item3},{x.Value.Item4}");
                 sb.AppendLine($"ShapePositions:{string.Join("|", posList)}");
@@ -1047,6 +1127,22 @@ namespace PowerPointAddIn1
                                 }
                             }
                             break;
+                        case "SlideNames":
+                            data.SlideNames = val.Split(new[] { '|' }, StringSplitOptions.None).ToList();
+                            break;
+                        case "AnimationCounts":
+                            foreach (var part in val.Split('|')) {
+                                var kv = part.Split(':');
+                                if (kv.Length == 2) data.AnimationCounts[int.Parse(kv[0])] = int.Parse(kv[1]);
+                            }
+                            break;
+                        case "VariantSetNo":
+                            data.VariantSetNo = int.Parse(val);
+                            if (data.VariantSetNo < 0) data.VariantSetNo = 0;
+                            break;
+                        case "PresentationKey":
+                            data.PresentationKey = val ?? string.Empty;
+                            break;
                     }
                 }
                 return data;
@@ -1056,7 +1152,9 @@ namespace PowerPointAddIn1
 
         private class SnapshotData
         {
-            public int ProjectId; public int TaskId; public int AttemptNo = 1; public int SnapshotGen; public int SlidesCount;
+            public int ProjectId; public int TaskId; public int AttemptNo = 1; public int SnapshotGen; public int VariantSetNo;
+            public string PresentationKey = string.Empty;
+            public int SlidesCount;
             public List<string> SlideNames = new List<string>();
             public Dictionary<int, int> ShapesCounts = new Dictionary<int, int>();
             public long TotalTextLength;
@@ -1075,12 +1173,15 @@ namespace PowerPointAddIn1
         {
             try
             {
-                // 現在のスナップショット（開始時のデータ）をロード
+                // 課題開始時ベースライン（SnapshotGen=0）のみ受理
                 var startSnapshot = LoadSnapshot();
                 if (startSnapshot == null
+                    || startSnapshot.SnapshotGen != 0
                     || startSnapshot.ProjectId != projectId
                     || startSnapshot.TaskId != taskId
                     || startSnapshot.AttemptNo != attemptNo)
+                    return;
+                if (startSnapshot.VariantSetNo != ReadActiveVariantSetNo())
                     return;
 
                 // 現在のリアルタイムな状態を取得
@@ -1942,6 +2043,7 @@ namespace PowerPointAddIn1
             on = xmlOn;
             return true;
         }
+
 
         /// <summary>
         /// 4-3 から離脱する直前に光彩の変化を即時確認し、この作業中に付いたときだけ証跡を確定する。

@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
-using Microsoft.Office.Interop.PowerPoint;using Microsoft.Office.Core;
+using Microsoft.Office.Interop.PowerPoint;
+using Microsoft.Office.Core;
+using Libraries;
 using PptShape = Microsoft.Office.Interop.PowerPoint.Shape;
 using PptShapes = Microsoft.Office.Interop.PowerPoint.Shapes;
 using PptGroupShapes = Microsoft.Office.Interop.PowerPoint.GroupShapes;
@@ -19,6 +21,12 @@ namespace Libraries.Group1
         private const float ShapeSizeTolerance = 0.5f;
         private const float PositionTolerance = 2.0f;
 
+        private static bool Miss(string reason)
+        {
+            PowerPointScoreExplanation.Note(reason);
+            return false;
+        }
+
         /// <summary>P5-1: スライド3の丸4個の右端揃え（旧4-5）。円候補ちょうど4個・右端一致。</summary>
         public bool CheckTask_1_5_01()
         {
@@ -26,28 +34,32 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
 
                 Slide slide3 = null;
                 try
                 {
                     slide3 = PowerPointCheckerCommon.GetSlideByNumber(pres, 3);
-                    if (slide3 == null) return false;
+                    if (slide3 == null)
+                        return Miss("スライド3が見つかりません。");
 
                     List<float> rightEdges = CollectOvalRightEdgesOnSlide(slide3);
-                    if (rightEdges.Count != 4) return false;
+                    if (rightEdges.Count != 4)
+                        return Miss($"スライド3の丸の図形が4個ではありません（実際: {rightEdges.Count}個）。");
 
                     rightEdges.Sort();
                     float minRight = rightEdges[0];
                     float maxRight = rightEdges[rightEdges.Count - 1];
-                    return Math.Abs(maxRight - minRight) <= PositionTolerance;
+                    if (Math.Abs(maxRight - minRight) <= PositionTolerance)
+                        return true;
+                    return Miss("スライド3の丸の図形4個の右端が揃っていません。");
                 }
                 finally
                 {
                     if (slide3 != null) { try { Marshal.ReleaseComObject(slide3); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
@@ -58,30 +70,35 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
 
                 Slide slide5 = null;
                 try
                 {
                     slide5 = PowerPointCheckerCommon.GetSlideByNumber(pres, 5);
-                    if (slide5 == null) return false;
+                    if (slide5 == null)
+                        return Miss("スライド5が見つかりません。");
 
                     List<float> rectangleWidths = CollectRectangleWidthsOnSlide(slide5);
-                    if (rectangleWidths.Count < 3) return false;
+                    if (rectangleWidths.Count < 3)
+                        return Miss("スライド5の四角の図形が見つかりません。");
 
                     rectangleWidths.Sort();
                     float minWidth = rectangleWidths[0];
                     float maxWidth = rectangleWidths[rectangleWidths.Count - 1];
-                    return Math.Abs(maxWidth - minWidth) < ShapeSizeTolerance;
+                    if (Math.Abs(maxWidth - minWidth) < ShapeSizeTolerance)
+                        return true;
+                    return Miss("スライド5の小さい四角の幅が他の四角と揃っていません。");
                 }
                 finally
                 {
                     if (slide5 != null) { try { Marshal.ReleaseComObject(slide5); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
+
         /// <summary>
         /// P5-3: スライド4の星の図形をスマイルに変更（旧5-3）。
         /// スライド4にスマイル1つ・星0、プレゼン全体のスマイルも1つのみ。
@@ -92,28 +109,40 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
 
                 Slide slide4 = null;
                 try
                 {
                     slide4 = PowerPointCheckerCommon.GetSlideByNumber(pres, 4);
-                    if (slide4 == null) return false;
+                    if (slide4 == null)
+                        return Miss("スライド4が見つかりません。");
 
                     int smileysOnSlide4 = CountMatchingAutoShapesOnSlide(slide4, IsSmileyAutoShape);
-                    if (smileysOnSlide4 != 1) return false;
-
                     int starsOnSlide4 = CountMatchingAutoShapesOnSlide(slide4, IsStarAutoShape);
-                    if (starsOnSlide4 != 0) return false;
 
-                    return CountSmileysInPresentation(pres) == 1;
+                    if (smileysOnSlide4 != 1 || starsOnSlide4 != 0)
+                    {
+                        if (starsOnSlide4 > 0 && smileysOnSlide4 == 0)
+                            return Miss("スライド4の星の図形がスマイルに変更されていません。");
+                        if (starsOnSlide4 > 0)
+                            PowerPointScoreExplanation.Note("スライド4に星の図形が残っています。");
+                        if (smileysOnSlide4 != 1)
+                            PowerPointScoreExplanation.Note("スライド4のスマイルの図形が1つになっていません。");
+                        return false;
+                    }
+
+                    int smileysTotal = CountSmileysInPresentation(pres);
+                    if (smileysTotal == 1)
+                        return true;
+                    return Miss("プレゼンテーション内のスマイルの図形が1つだけになっていません。");
                 }
                 finally
                 {
                     if (slide4 != null) { try { Marshal.ReleaseComObject(slide4); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
@@ -128,13 +157,14 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
 
                 Slide slide6 = null;
                 try
                 {
                     slide6 = PowerPointCheckerCommon.GetSlideByNumber(pres, 6);
-                    if (slide6 == null) return false;
+                    if (slide6 == null)
+                        return Miss("スライド6が見つかりません。");
 
                     PptShape shTaisho = null;
                     PptShape shPc = null;
@@ -144,12 +174,20 @@ namespace Libraries.Group1
                         shTaisho = PowerPointCheckerCommon.FindShapeWithTextDeep(slide6, textTaisho);
                         shPc = PowerPointCheckerCommon.FindShapeWithTextDeep(slide6, textPc);
                         shTsushin = PowerPointCheckerCommon.FindShapeWithTextDeep(slide6, textTsushin);
-                        if (shTaisho == null || shPc == null || shTsushin == null) return false;
+                        if (shTaisho == null || shPc == null || shTsushin == null)
+                            return Miss("スライド6の「対策講座」「PC教室」「通信講座」の図形が見つかりません。");
 
                         int zTaisho = shTaisho.ZOrderPosition;
                         int zPc = shPc.ZOrderPosition;
                         int zTsushin = shTsushin.ZOrderPosition;
-                        return zTaisho > zPc && zPc > zTsushin;
+                        if (zTaisho > zPc && zPc > zTsushin)
+                            return true;
+
+                        string actualFrontToBack = DescribeZOrderFrontToBack(
+                            textTaisho, zTaisho, textPc, zPc, textTsushin, zTsushin);
+                        return Miss(
+                            "スライド6の重なり順が手前から「対策講座」「PC教室」「通信講座」になっていません"
+                            + "（実際: " + actualFrontToBack + "）。");
                     }
                     finally
                     {
@@ -163,7 +201,7 @@ namespace Libraries.Group1
                     if (slide6 != null) { try { Marshal.ReleaseComObject(slide6); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
@@ -174,19 +212,21 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
 
                 Slide slide6 = null;
                 try
                 {
                     slide6 = PowerPointCheckerCommon.GetSlideByNumber(pres, 6);
-                    if (slide6 == null) return false;
+                    if (slide6 == null)
+                        return Miss("スライド6が見つかりません。");
 
                     PptShapes shapes = null;
                     try
                     {
                         shapes = slide6.Shapes;
-                        if (shapes == null) return false;
+                        if (shapes == null)
+                            return Miss(PowerPointScoreExplanation.UnavailableText);
 
                         int count = shapes.Count;
                         for (int i = 1; i <= count; i++)
@@ -203,7 +243,7 @@ namespace Libraries.Group1
                                 if (sh != null) { try { Marshal.ReleaseComObject(sh); } catch { } }
                             }
                         }
-                        return false;
+                        return Miss("スライド6の3つの論理積ゲートの図形がグループ化されていません。");
                     }
                     finally
                     {
@@ -215,9 +255,10 @@ namespace Libraries.Group1
                     if (slide6 != null) { try { Marshal.ReleaseComObject(slide6); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
+
         /// <summary>P5-6: スライド「MOSって何？」の男の子画像の代替テキスト装飾化（旧4-3）。</summary>
         public bool CheckTask_1_5_06()
         {
@@ -227,21 +268,25 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
 
                 Slide slide = null;
                 try
                 {
                     slide = PowerPointCheckerCommon.GetSlideByTitle(pres, slideTitle);
-                    if (slide == null) return false;
+                    if (slide == null)
+                        return Miss("スライド「MOSって何？」が見つかりません。");
 
                     var pictures = new List<PptShape>();
                     try
                     {
                         CollectPictureCandidatesOnSlide(slide, pictures);
                         PptShape boyPicture = GetLargestPicture(pictures);
-                        if (boyPicture == null) return false;
-                        return IsShapeAltTextDecorative(boyPicture);
+                        if (boyPicture == null)
+                            return Miss("スライド「MOSって何？」の男の子の画像が見つかりません。");
+                        if (IsShapeAltTextDecorative(boyPicture))
+                            return true;
+                        return Miss("男の子の画像の代替テキストが装飾化されていません。");
                     }
                     finally
                     {
@@ -256,7 +301,7 @@ namespace Libraries.Group1
                     if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
@@ -267,20 +312,23 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
 
                 Slide slide2 = null;
                 try
                 {
                     slide2 = PowerPointCheckerCommon.GetSlideByNumber(pres, 2);
-                    if (slide2 == null) return false;
+                    if (slide2 == null)
+                        return Miss("スライド2が見つかりません。");
 
                     PptShapes shapes = null;
                     try
                     {
                         shapes = slide2.Shapes;
-                        if (shapes == null) return false;
+                        if (shapes == null)
+                            return Miss(PowerPointScoreExplanation.UnavailableText);
 
+                        bool iconFound = false;
                         int count = shapes.Count;
                         for (int i = 1; i <= count; i++)
                         {
@@ -289,6 +337,7 @@ namespace Libraries.Group1
                             {
                                 sh = shapes[i];
                                 if (!IsIconOrGraphicCandidate(sh)) continue;
+                                iconFound = true;
                                 if (TryValidateDarkRedFillOnShape(sh))
                                     return true;
                             }
@@ -297,7 +346,10 @@ namespace Libraries.Group1
                                 if (sh != null) { try { Marshal.ReleaseComObject(sh); } catch { } }
                             }
                         }
-                        return false;
+
+                        if (!iconFound)
+                            return Miss("スライド2の[?]のアイコンが見つかりません。");
+                        return Miss("スライド2の[?]のアイコンに「濃い赤」の塗りつぶしが設定されていません。");
                     }
                     finally
                     {
@@ -309,8 +361,21 @@ namespace Libraries.Group1
                     if (slide2 != null) { try { Marshal.ReleaseComObject(slide2); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
+        }
+
+        private static string DescribeZOrderFrontToBack(
+            string name1, int z1, string name2, int z2, string name3, int z3)
+        {
+            var items = new List<KeyValuePair<int, string>>(3)
+            {
+                new KeyValuePair<int, string>(z1, name1),
+                new KeyValuePair<int, string>(z2, name2),
+                new KeyValuePair<int, string>(z3, name3)
+            };
+            items.Sort((a, b) => b.Key.CompareTo(a.Key)); // Zが大きいほど手前
+            return "「" + items[0].Value + "」「" + items[1].Value + "」「" + items[2].Value + "」";
         }
 
         private static int CountSmileysInPresentation(Presentation pres)
