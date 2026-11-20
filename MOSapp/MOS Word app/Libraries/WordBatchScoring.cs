@@ -269,20 +269,35 @@ namespace Libraries
                 }
                 int attemptNo = WordTaskAttemptRegistry.GetAttempt(projectId, taskId);
                 WordScoreExplanation.ClearCheckerReason();
-                if (!WordGradingGate.TryPass(groupId, projectId, taskId, attemptNo, out List<string> gateActions))
+                bool gatePassed = WordGradingGate.TryPass(
+                    groupId, projectId, taskId, attemptNo, out List<string> gateActions);
+                bool? checkerResult = InvokeCheckTask(groupId, projectId, taskId);
+                if (!checkerResult.HasValue)
                 {
-                    string failReason = WordScoreExplanation.ResolveFailReason(
-                        passed: false, gateFailed: true, gateStudentActions: gateActions);
-                    ScoreResultStore.RecordResult(groupId, projectId, taskId, false, failReason);
-                    return false;
+                    // 未実装／呼び出し失敗は従来どおり null。ゲート失敗時のみ理由を残す。
+                    if (!gatePassed)
+                    {
+                        WordScoreExplanation.Note(WordScoreExplanation.UnavailableText);
+                        string unavailableReason = WordScoreExplanation.ResolveFailReason(
+                            passed: false,
+                            gateFailed: true,
+                            gateStudentActions: gateActions);
+                        ScoreResultStore.RecordResult(groupId, projectId, taskId, false, unavailableReason);
+                    }
+                    else
+                    {
+                        WordScoreExplanation.TakeCheckerReason();
+                    }
+                    return null;
                 }
-                bool? result = InvokeCheckTask(groupId, projectId, taskId);
-                if (result.HasValue)
-                {
-                    string failReason = WordScoreExplanation.ResolveFailReason(result.Value);
-                    ScoreResultStore.RecordResult(groupId, projectId, taskId, result.Value, failReason);
-                }
-                return result;
+
+                bool finalPassed = gatePassed && checkerResult.Value;
+                string failReason = WordScoreExplanation.ResolveFailReason(
+                    finalPassed,
+                    gateFailed: !gatePassed,
+                    gateStudentActions: gateActions);
+                ScoreResultStore.RecordResult(groupId, projectId, taskId, finalPassed, failReason);
+                return finalPassed;
             }
             catch (Exception ex)
             {
@@ -494,47 +509,59 @@ namespace Libraries
                     }
 
                     var taskSw = Stopwatch.StartNew();
+                    bool gatePassed = true;
+                    List<string> gateActions = new List<string>();
                     try
                     {
                         WordScoreExplanation.ClearCheckerReason();
                         int attemptNo = WordTaskAttemptRegistry.GetAttempt(projectId, taskNum);
                         var gateSw = Stopwatch.StartNew();
-                        bool gatePassed = WordGradingGate.TryPass(groupId, projectId, taskNum, attemptNo, out List<string> gateActions);
+                        gatePassed = WordGradingGate.TryPass(
+                            groupId, projectId, taskNum, attemptNo, out gateActions);
                         WordGradingPerf.Log(
                             "GradeTask.WordGradingGate",
                             gateSw.ElapsedMilliseconds,
                             $"P{projectId}-{taskNum} passed={gatePassed}");
-                        if (!gatePassed)
-                        {
-                            string failReason = WordScoreExplanation.ResolveFailReason(
-                                passed: false, gateFailed: true, gateStudentActions: gateActions);
-                            results.Add(new TaskScoreResult { Passed = false, FailReason = failReason });
-                            System.Diagnostics.Debug.WriteLine($"[WordBatchScoring] P{projectId} T{taskNum}: fail (grading gate)");
-                            WordGradingPerf.Log("GradeTask.total", taskSw.ElapsedMilliseconds, $"P{projectId}-{taskNum} gate");
-                            continue;
-                        }
+
+                        // ゲート失敗後もチェッカーを実行し、詳細理由を回収する。
                         RequestVstoEvidenceFlushIfNeeded(groupId, projectId, taskNum, batchMode);
                         var checkerSw = Stopwatch.StartNew();
-                        bool taskResult = (bool)method.Invoke(checkerInstance, null);
+                        bool checkerResult = (bool)method.Invoke(checkerInstance, null);
                         WordGradingPerf.Log(
                             "GradeTask.CheckerInvoke",
                             checkerSw.ElapsedMilliseconds,
-                            $"P{projectId}-{taskNum} passed={taskResult}");
-                        string reason = WordScoreExplanation.ResolveFailReason(taskResult);
-                        results.Add(new TaskScoreResult { Passed = taskResult, FailReason = reason });
-                        WordGradingPerf.Log("GradeTask.total", taskSw.ElapsedMilliseconds, $"P{projectId}-{taskNum}");
-                        System.Diagnostics.Debug.WriteLine($"[WordBatchScoring] P{projectId} T{taskNum}: {(taskResult ? "pass" : "fail")}");
+                            $"P{projectId}-{taskNum} passed={checkerResult} gatePassed={gatePassed}");
+
+                        bool finalPassed = gatePassed && checkerResult;
+                        string reason = WordScoreExplanation.ResolveFailReason(
+                            finalPassed,
+                            gateFailed: !gatePassed,
+                            gateStudentActions: gateActions);
+                        results.Add(new TaskScoreResult { Passed = finalPassed, FailReason = reason });
+                        WordGradingPerf.Log(
+                            "GradeTask.total",
+                            taskSw.ElapsedMilliseconds,
+                            $"P{projectId}-{taskNum} pass={finalPassed} gatePassed={gatePassed} com={checkerResult}");
+                        System.Diagnostics.Debug.WriteLine(
+                            $"[WordBatchScoring] P{projectId} T{taskNum}: {(finalPassed ? "pass" : "fail")} (gate={gatePassed}, checker={checkerResult})");
                     }
                     catch (Exception exTask)
                     {
                         System.Diagnostics.Debug.WriteLine($"[WordBatchScoring] P{projectId} T{taskNum} error: {exTask.Message}");
-                        WordScoreExplanation.ClearCheckerReason();
+                        // unavailable:true はゲート理由を捨てるため、Note してから解決する。
+                        WordScoreExplanation.Note(WordScoreExplanation.UnavailableText);
                         results.Add(new TaskScoreResult
                         {
                             Passed = false,
-                            FailReason = WordScoreExplanation.ResolveFailReason(passed: false, unavailable: true)
+                            FailReason = WordScoreExplanation.ResolveFailReason(
+                                passed: false,
+                                gateFailed: !gatePassed,
+                                gateStudentActions: gateActions)
                         });
-                        WordGradingPerf.Log("GradeTask.total", taskSw.ElapsedMilliseconds, $"P{projectId}-{taskNum} error");
+                        WordGradingPerf.Log(
+                            "GradeTask.total",
+                            taskSw.ElapsedMilliseconds,
+                            $"P{projectId}-{taskNum} error gatePassed={gatePassed}");
                     }
                 }
             }

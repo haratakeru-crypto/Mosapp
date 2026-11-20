@@ -571,38 +571,48 @@ namespace MOS_Word_app.Views
                         if (method != null)
                         {
                             totalTasks++;
+                            bool gatePassed = true;
+                            List<string> gateActions = new List<string>();
                             try
                             {
                                 WordScoreExplanation.ClearCheckerReason();
                                 int attemptNo = WordTaskAttemptRegistry.GetAttempt(
                                     _currentProjectId, taskNum, CurrentVariantSetNo);
-                                if (!WordGradingGate.TryPass(_groupId, _currentProjectId, taskNum, attemptNo, out List<string> gateActions))
-                                {
-                                    string failReason = WordScoreExplanation.ResolveFailReason(
-                                        passed: false, gateFailed: true, gateStudentActions: gateActions);
-                                    taskResults.Add((taskNum, false, failReason));
-                                    ScoreResultStore.RecordResult(
-                                        _groupId, _currentProjectId, taskNum, false, failReason, CurrentVariantSetNo);
-                                    continue;
-                                }
-                                bool taskResult = (bool)method.Invoke(checkerInstance, null);
-                                string reason = WordScoreExplanation.ResolveFailReason(taskResult);
-                                taskResults.Add((taskNum, taskResult, reason));
-                                ScoreResultStore.RecordResult(
-                                    _groupId, _currentProjectId, taskNum, taskResult, reason, CurrentVariantSetNo);
+                                gatePassed = WordGradingGate.TryPass(
+                                    _groupId,
+                                    _currentProjectId,
+                                    taskNum,
+                                    attemptNo,
+                                    out gateActions,
+                                    CurrentVariantSetNo);
 
-                                if (taskResult)
+                                // ゲート失敗後もチェッカーを実行し、詳細理由を回収する。
+                                bool checkerResult = (bool)method.Invoke(checkerInstance, null);
+                                bool finalPassed = gatePassed && checkerResult;
+                                string reason = WordScoreExplanation.ResolveFailReason(
+                                    finalPassed,
+                                    gateFailed: !gatePassed,
+                                    gateStudentActions: gateActions);
+                                taskResults.Add((taskNum, finalPassed, reason));
+                                ScoreResultStore.RecordResult(
+                                    _groupId, _currentProjectId, taskNum, finalPassed, reason, CurrentVariantSetNo);
+
+                                if (finalPassed)
                                 {
                                     passedCount++;
                                 }
 
-                                System.Diagnostics.Debug.WriteLine($"[ScoreButton] タスク{taskNum}: {(taskResult ? "✓" : "×")}");
+                                System.Diagnostics.Debug.WriteLine(
+                                    $"[ScoreButton] タスク{taskNum}: {(finalPassed ? "✓" : "×")} (gate={gatePassed}, checker={checkerResult})");
                             }
                             catch (Exception exTask)
                             {
-                                WordScoreExplanation.ClearCheckerReason();
+                                // unavailable:true はゲート理由を捨てるため、Note してから解決する。
+                                WordScoreExplanation.Note(WordScoreExplanation.UnavailableText);
                                 string failReason = WordScoreExplanation.ResolveFailReason(
-                                    passed: false, unavailable: true);
+                                    passed: false,
+                                    gateFailed: !gatePassed,
+                                    gateStudentActions: gateActions);
                                 taskResults.Add((taskNum, false, failReason));
                                 ScoreResultStore.RecordResult(
                                     _groupId, _currentProjectId, taskNum, false, failReason, CurrentVariantSetNo);

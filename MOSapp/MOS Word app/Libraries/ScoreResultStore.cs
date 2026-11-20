@@ -144,7 +144,7 @@ namespace Libraries
                     if (!MatchesScope(kv.Key, groupId, variantSetNo) || kv.Value)
                         continue;
                     if (_initialTaskFailReasons.TryGetValue(kv.Key, out string reason)
-                        && string.Equals(reason, WordScoreExplanation.UnimplementedText, StringComparison.Ordinal))
+                        && IsUnimplementedFailReason(reason))
                         continue;
                     if (!TryParseProjectTask(kv.Key, groupId, variantSetNo, out int projectId, out int taskNumber))
                         continue;
@@ -191,8 +191,7 @@ namespace Libraries
             {
                 _taskResults[key] = isPassed;
                 _taskFailReasons[key] = isPassed ? "" : (failReason ?? "");
-                bool unimplemented = !isPassed
-                    && string.Equals(failReason, WordScoreExplanation.UnimplementedText, StringComparison.Ordinal);
+                bool unimplemented = !isPassed && IsUnimplementedFailReason(failReason);
                 if (!isPassed && !unimplemented)
                     _incorrectTaskKeys.Add(key);
                 else
@@ -241,6 +240,17 @@ namespace Libraries
                     return !isPassed;
                 return _incorrectTaskKeys.Contains(key);
             }
+        }
+
+        private static bool IsUnimplementedFailReason(string reason)
+        {
+            if (string.IsNullOrEmpty(reason))
+                return false;
+            if (string.Equals(reason, WordScoreExplanation.UnimplementedText, StringComparison.Ordinal))
+                return true;
+            return reason.StartsWith(
+                WordScoreExplanation.UnimplementedText + Environment.NewLine,
+                StringComparison.Ordinal);
         }
     }
 }

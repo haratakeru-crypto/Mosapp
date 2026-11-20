@@ -58,28 +58,39 @@ namespace MOS_Word_app
 
             foreach (VariantTaskText task in tasks)
             {
+                WordScoreExplanation.ClearCheckerReason();
                 int attemptNo = WordTaskAttemptRegistry.GetAttempt(projectId, task.TaskId, variantSetNo);
-                if (!WordGradingGate.TryPass(
-                    groupId, projectId, task.TaskId, attemptNo, out List<string> gateActions, variantSetNo))
+                bool gatePassed = WordGradingGate.TryPass(
+                    groupId, projectId, task.TaskId, attemptNo, out List<string> gateActions, variantSetNo);
+
+                bool? checkerResult = TryScoreTask(checkerType, checkerInstance, groupId, projectId, task.TaskId);
+                if (!checkerResult.HasValue)
                 {
+                    // 未実装は IsPassed=null。ゲート失敗時は未実装文と破壊的理由を併記する。
+                    WordScoreExplanation.Note(UnimplementedReason);
                     results.Add(new TaskResult
                     {
                         TaskNumber = task.TaskId,
-                        IsPassed = false,
+                        IsPassed = null,
                         TaskName = $"タスク{task.TaskId}",
                         FailReason = WordScoreExplanation.ResolveFailReason(
-                            passed: false, gateFailed: true, gateStudentActions: gateActions)
+                            passed: false,
+                            gateFailed: !gatePassed,
+                            gateStudentActions: gateActions)
                     });
                     continue;
                 }
 
-                bool? passed = TryScoreTask(checkerType, checkerInstance, groupId, projectId, task.TaskId);
+                bool finalPassed = gatePassed && checkerResult.Value;
                 results.Add(new TaskResult
                 {
                     TaskNumber = task.TaskId,
-                    IsPassed = passed,
+                    IsPassed = finalPassed,
                     TaskName = $"タスク{task.TaskId}",
-                    FailReason = passed == false ? WordScoreExplanation.ResolveFailReason(false) : ""
+                    FailReason = WordScoreExplanation.ResolveFailReason(
+                        finalPassed,
+                        gateFailed: !gatePassed,
+                        gateStudentActions: gateActions)
                 });
             }
 
@@ -193,27 +204,33 @@ namespace MOS_Word_app
                 if (!TryActivateDocument(wordApp, filePath) && !OpenDocument(wordApp, filePath))
                     return null;
 
+                WordScoreExplanation.ClearCheckerReason();
                 int attemptNo = WordTaskAttemptRegistry.GetAttempt(projectId, taskId, variantSetNo);
-                if (!WordGradingGate.TryPass(
-                    groupId, projectId, taskId, attemptNo, out List<string> gateActions, variantSetNo))
-                {
-                    string gateFail = WordScoreExplanation.ResolveFailReason(
-                        passed: false, gateFailed: true, gateStudentActions: gateActions);
-                    ScoreResultStore.RecordResult(groupId, projectId, taskId, false, gateFail, variantSetNo);
-                    return false;
-                }
+                bool gatePassed = WordGradingGate.TryPass(
+                    groupId, projectId, taskId, attemptNo, out List<string> gateActions, variantSetNo);
 
                 TryLoadChecker(groupId, projectId, out Type checkerType, out object checkerInstance);
-                bool? passed = TryScoreTask(checkerType, checkerInstance, groupId, projectId, taskId);
-                if (!passed.HasValue)
+                bool? checkerResult = TryScoreTask(checkerType, checkerInstance, groupId, projectId, taskId);
+                if (!checkerResult.HasValue)
                 {
-                    ScoreResultStore.RecordResult(groupId, projectId, taskId, false, UnimplementedReason, variantSetNo);
+                    // 未実装は従来どおり null。ゲート失敗時は未実装文と破壊的理由を併記する。
+                    WordScoreExplanation.Note(UnimplementedReason);
+                    string unimplementedReason = WordScoreExplanation.ResolveFailReason(
+                        passed: false,
+                        gateFailed: !gatePassed,
+                        gateStudentActions: gateActions);
+                    ScoreResultStore.RecordResult(
+                        groupId, projectId, taskId, false, unimplementedReason, variantSetNo);
                     return null;
                 }
 
-                string failReason = passed.Value ? "" : WordScoreExplanation.ResolveFailReason(false);
-                ScoreResultStore.RecordResult(groupId, projectId, taskId, passed.Value, failReason, variantSetNo);
-                return passed;
+                bool finalPassed = gatePassed && checkerResult.Value;
+                string failReason = WordScoreExplanation.ResolveFailReason(
+                    finalPassed,
+                    gateFailed: !gatePassed,
+                    gateStudentActions: gateActions);
+                ScoreResultStore.RecordResult(groupId, projectId, taskId, finalPassed, failReason, variantSetNo);
+                return finalPassed;
             }
             catch (Exception ex)
             {
@@ -231,7 +248,12 @@ namespace MOS_Word_app
 
         public static bool IsUnimplementedReason(string reason)
         {
-            return string.Equals(reason, UnimplementedReason, StringComparison.Ordinal);
+            if (string.IsNullOrEmpty(reason))
+                return false;
+            if (string.Equals(reason, UnimplementedReason, StringComparison.Ordinal))
+                return true;
+            // ゲート失敗と併記した場合も先頭が未実装文なら未実装扱い。
+            return reason.StartsWith(UnimplementedReason + Environment.NewLine, StringComparison.Ordinal);
         }
 
         public static bool IsTaskImplemented(int groupId, int projectId, int taskId)
@@ -255,8 +277,11 @@ namespace MOS_Word_app
                 bool? passed = match?.IsPassed;
                 if (!passed.HasValue)
                 {
+                    string unimplementedReason = !string.IsNullOrEmpty(match?.FailReason)
+                        ? match.FailReason
+                        : UnimplementedReason;
                     ScoreResultStore.RecordResult(
-                        groupId, projectId, task.TaskId, false, UnimplementedReason, variantSetNo);
+                        groupId, projectId, task.TaskId, false, unimplementedReason, variantSetNo);
                     continue;
                 }
 
@@ -265,7 +290,8 @@ namespace MOS_Word_app
                     projectId,
                     task.TaskId,
                     passed.Value,
-                    passed.Value ? "" : (match?.FailReason ?? WordScoreExplanation.ResolveFailReason(false)),
+                    match?.FailReason
+                        ?? (passed.Value ? "" : WordScoreExplanation.ResolveFailReason(false)),
                     variantSetNo);
             }
         }
@@ -299,13 +325,13 @@ namespace MOS_Word_app
                 if (projectId == 8 && taskId == 5)
                     LogReader.RequestVstoEvidenceFlush();
 
-                WordScoreExplanation.ClearCheckerReason();
                 object value = method.Invoke(checkerInstance, null);
                 return value is bool flag ? flag : (bool?)null;
             }
             catch (Exception ex)
             {
                 Debug.WriteLine($"[WordVariantScoring] タスク{taskId} 呼び出しエラー: {ex.Message}");
+                WordScoreExplanation.Note(WordScoreExplanation.UnavailableText);
                 return false;
             }
         }
