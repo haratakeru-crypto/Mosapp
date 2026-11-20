@@ -170,7 +170,7 @@
 
 | P6（taskId） | 現行メソッド | Legacy メソッド（参照元） | 検証メモ | Phase B |
 |--------------|-------------|-------------------------|----------|---------|
-| P6-1 (1) | `CheckTask_1_6_01` | 旧10-1 (`CheckTask_1_10_01`) | 全スライドコメント0 + プロパティ空 | [x] |
+| P6-1 (1) | `CheckTask_1_6_01` | 旧10-1 (`CheckTask_1_10_01`) | プロパティ・個人情報空（コメント等は見ない） | [x] |
 | P6-2 (2) | `CheckTask_1_6_02` | 旧8-5 (`CheckTask_1_8_05`) | OpenXML readOnlyRecommended | [x] |
 | P6-3 (3) | `CheckTask_1_6_03` | 旧7-4 (`CheckTask_1_7_04`) | ppShowTypeKiosk + VSTO `[Task6-3] Kiosk` | [x] |
 | P6-4 (4) | `CheckTask_1_6_04` | 旧10-2 (`CheckTask_1_10_02`) | ショー名「書式のポイント」・スライド4-6 | [x] |
