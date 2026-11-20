@@ -45,7 +45,7 @@ namespace Libraries.Group1
 
                     List<float> rightEdges = CollectOvalRightEdgesOnSlide(slide3);
                     if (rightEdges.Count != 4)
-                        return Miss($"スライド3の丸の図形が4個ではありません（実際: {rightEdges.Count}個）。");
+                        return Miss("スライド3の丸の図形が4個ではありません。");
 
                     rightEdges.Sort();
                     float minRight = rightEdges[0];
@@ -183,11 +183,8 @@ namespace Libraries.Group1
                         if (zTaisho > zPc && zPc > zTsushin)
                             return true;
 
-                        string actualFrontToBack = DescribeZOrderFrontToBack(
-                            textTaisho, zTaisho, textPc, zPc, textTsushin, zTsushin);
                         return Miss(
-                            "スライド6の重なり順が手前から「対策講座」「PC教室」「通信講座」になっていません"
-                            + "（実際: " + actualFrontToBack + "）。");
+                            "スライド6の図形の重なり順が、手前から「対策講座」「PC教室」「通信講座」になっていません。");
                     }
                     finally
                     {
@@ -363,19 +360,6 @@ namespace Libraries.Group1
             }
             catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
-        }
-
-        private static string DescribeZOrderFrontToBack(
-            string name1, int z1, string name2, int z2, string name3, int z3)
-        {
-            var items = new List<KeyValuePair<int, string>>(3)
-            {
-                new KeyValuePair<int, string>(z1, name1),
-                new KeyValuePair<int, string>(z2, name2),
-                new KeyValuePair<int, string>(z3, name3)
-            };
-            items.Sort((a, b) => b.Key.CompareTo(a.Key)); // Zが大きいほど手前
-            return "「" + items[0].Value + "」「" + items[1].Value + "」「" + items[2].Value + "」";
         }
 
         private static int CountSmileysInPresentation(Presentation pres)
