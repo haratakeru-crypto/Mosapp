@@ -12,6 +12,12 @@ namespace Libraries.Group1
         private const string ExpectedHyperlinkAddressP7_2 = "https://rabbitway.jp/";
         private const string ExpectedHyperlinkTextP7_2 = "情報学習支援";
 
+        private static bool Miss(string reason)
+        {
+            PowerPointScoreExplanation.Note(reason);
+            return false;
+        }
+
         /// <summary>P7-1: スライド1にコメント「情報発信の責任を考える」（旧6-1、文言差分）。</summary>
         public bool CheckTask_1_7_01()
         {
@@ -20,18 +26,19 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Slide slide = null;
                 try
                 {
                     slide = PowerPointCheckerCommon.GetSlideByNumber(pres, 1);
-                    if (slide == null) return false;
+                    if (slide == null) return Miss("スライド1が見つかりません。");
                     Comments comments = null;
                     try
                     {
                         comments = slide.Comments;
-                        if (comments == null) return false;
+                        if (comments == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                         int count = comments.Count;
+                        string firstWrongComment = null;
                         for (int i = 1; i <= count; i++)
                         {
                             Comment cmt = null;
@@ -41,15 +48,21 @@ namespace Libraries.Group1
                                 if (cmt == null) continue;
                                 string text = null;
                                 try { text = cmt.Text ?? ""; } catch { }
+                                if (string.IsNullOrWhiteSpace(text))
+                                    continue;
                                 if (text.IndexOf(expectedComment, StringComparison.OrdinalIgnoreCase) >= 0)
                                     return true;
+                                if (firstWrongComment == null)
+                                    firstWrongComment = text.Trim();
                             }
                             finally
                             {
                                 if (cmt != null) { try { Marshal.ReleaseComObject(cmt); } catch { } }
                             }
                         }
-                        return false;
+                        if (firstWrongComment != null)
+                            return Miss("コメントが「" + firstWrongComment + "」となっています。");
+                        return Miss("スライド1にコメント「情報発信の責任を考える」が挿入されていません。");
                     }
                     finally
                     {
@@ -61,7 +74,7 @@ namespace Libraries.Group1
                     if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
@@ -72,32 +85,44 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Slide slide = null;
                 try
                 {
                     slide = PowerPointCheckerCommon.GetSlideByNumber(pres, 1);
-                    if (slide == null) return false;
+                    if (slide == null) return Miss("スライド1が見つかりません。");
                     PptShape shape = null;
                     try
                     {
                         shape = PowerPointCheckerCommon.FindShapeWithText(slide, ExpectedHyperlinkTextP7_2);
-                        if (shape == null) return false;
+                        if (shape == null)
+                            return Miss("スライド1に「情報学習支援」が見つかりません。");
+
                         TextFrame tf = null;
                         try
                         {
                             tf = shape.TextFrame;
-                            if (tf == null) return false;
+                            if (tf == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                             TextRange tr = null;
                             try
                             {
                                 tr = tf.TextRange;
-                                if (tr == null) return false;
-                                if (TryHyperlinkOnTextRange(tr, ExpectedHyperlinkAddressP7_2))
-                                    return true;
-                                if (TryHyperlinkOnRunsContainingText(tr, ExpectedHyperlinkTextP7_2, ExpectedHyperlinkAddressP7_2))
-                                    return true;
-                                return false;
+                                if (tr == null) return Miss(PowerPointScoreExplanation.UnavailableText);
+
+                                string foundAddress;
+                                if (TryGetHyperlinkAddressOnTextRange(tr, out foundAddress)
+                                    || TryGetHyperlinkAddressOnRunsContainingText(
+                                        tr, ExpectedHyperlinkTextP7_2, out foundAddress))
+                                {
+                                    if (HyperlinkAddressMatches(foundAddress, ExpectedHyperlinkAddressP7_2))
+                                        return true;
+                                    string shown = string.IsNullOrWhiteSpace(foundAddress)
+                                        ? "(空)"
+                                        : foundAddress.Trim();
+                                    return Miss("ハイパーリンクのアドレスが「" + shown + "」となっています。");
+                                }
+
+                                return Miss("「情報学習支援」にハイパーリンクが設定されていません。");
                             }
                             finally
                             {
@@ -119,12 +144,14 @@ namespace Libraries.Group1
                     if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
-        private static bool TryHyperlinkOnRunsContainingText(TextRange tr, string expectedText, string expectedAddress)
+        private static bool TryGetHyperlinkAddressOnRunsContainingText(
+            TextRange tr, string expectedText, out string address)
         {
+            address = null;
             if (tr == null || string.IsNullOrEmpty(expectedText)) return false;
 
             int maxRunIndex = 256;
@@ -150,7 +177,7 @@ namespace Libraries.Group1
                     if (string.IsNullOrEmpty(runText)) break;
 
                     if (runText.IndexOf(expectedText, StringComparison.OrdinalIgnoreCase) >= 0
-                        && TryHyperlinkOnTextRange(run, expectedAddress))
+                        && TryGetHyperlinkAddressOnTextRange(run, out address))
                         return true;
                 }
                 finally
@@ -161,8 +188,9 @@ namespace Libraries.Group1
             return false;
         }
 
-        private static bool TryHyperlinkOnTextRange(TextRange tr, string expectedAddress)
+        private static bool TryGetHyperlinkAddressOnTextRange(TextRange tr, out string address)
         {
+            address = null;
             if (tr == null) return false;
             ActionSettings acts = null;
             try
@@ -180,9 +208,8 @@ namespace Libraries.Group1
                     {
                         hyp = act.Hyperlink;
                         if (hyp == null) return false;
-                        string addr = null;
-                        try { addr = hyp.Address ?? ""; } catch { addr = ""; }
-                        return HyperlinkAddressMatches(addr, expectedAddress);
+                        try { address = hyp.Address ?? ""; } catch { address = ""; }
+                        return true;
                     }
                     finally
                     {
@@ -213,43 +240,57 @@ namespace Libraries.Group1
         {
             const string expectedOutlineText = "まとめ";
             const int expectedSlideNumber = 7;
-            if (!PPLogReader.HasTask7_3InsertFromOutlineAfterSlide6())
-                return false;
+            bool hasInsertEvidence = PPLogReader.HasTask7_3InsertFromOutlineAfterSlide6();
 
             Presentation pres = null;
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
 
+                bool hasMatomeOnSlide7 = false;
                 Slides slides = null;
                 try
                 {
                     slides = pres.Slides;
-                    if (slides == null || slides.Count < expectedSlideNumber)
-                        return false;
+                    if (slides == null)
+                        return Miss(PowerPointScoreExplanation.UnavailableText);
+
+                    if (slides.Count >= expectedSlideNumber)
+                    {
+                        Slide slide7 = null;
+                        try
+                        {
+                            slide7 = PowerPointCheckerCommon.GetSlideByNumber(pres, expectedSlideNumber);
+                            if (slide7 != null)
+                            {
+                                PptShape sh = null;
+                                try
+                                {
+                                    sh = PowerPointCheckerCommon.FindShapeWithText(slide7, expectedOutlineText);
+                                    hasMatomeOnSlide7 = sh != null;
+                                }
+                                finally { if (sh != null) { try { Marshal.ReleaseComObject(sh); } catch { } } }
+                            }
+                        }
+                        finally { if (slide7 != null) { try { Marshal.ReleaseComObject(slide7); } catch { } } }
+                    }
                 }
                 finally
                 {
                     if (slides != null) { try { Marshal.ReleaseComObject(slides); } catch { } }
                 }
 
-                Slide slide7 = null;
-                try
-                {
-                    slide7 = PowerPointCheckerCommon.GetSlideByNumber(pres, expectedSlideNumber);
-                    if (slide7 == null) return false;
-                    PptShape sh = null;
-                    try
-                    {
-                        sh = PowerPointCheckerCommon.FindShapeWithText(slide7, expectedOutlineText);
-                        return sh != null;
-                    }
-                    finally { if (sh != null) { try { Marshal.ReleaseComObject(sh); } catch { } } }
-                }
-                finally { if (slide7 != null) { try { Marshal.ReleaseComObject(slide7); } catch { } } }
+                if (hasInsertEvidence && hasMatomeOnSlide7)
+                    return true;
+
+                if (!hasInsertEvidence)
+                    PowerPointScoreExplanation.Note("スライド6の後ろに、文書「まとめ」のアウトラインを使ったスライドが挿入されていません。");
+                if (!hasMatomeOnSlide7)
+                    PowerPointScoreExplanation.Note("7枚目のスライドに「まとめ」がありません。");
+                return false;
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
@@ -262,12 +303,13 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Slides slides = null;
                 try
                 {
                     slides = pres.Slides;
-                    if (slides == null || slides.Count < requiredLastSlide) return false;
+                    if (slides == null || slides.Count < requiredLastSlide)
+                        return Miss("必要なスライドが見つかりません。");
 
                     bool isSkipOnTitleEnabled = false;
                     try
@@ -305,50 +347,99 @@ namespace Libraries.Group1
                     }
                     finally { if (slide1 != null) { try { Marshal.ReleaseComObject(slide1); } catch { } } }
 
-                    if (!isSkipOnTitleEnabled) return false;
-
+                    bool missingFooterText = false;
+                    bool wrongFooterText = false;
+                    string firstWrongFooterText = null;
+                    bool missingSlideNumber = false;
+                    bool missingFooterVisible = false;
                     for (int slideNum = 2; slideNum <= requiredLastSlide; slideNum++)
                     {
                         Slide slide = null;
                         try
                         {
                             slide = PowerPointCheckerCommon.GetSlideByNumber(pres, slideNum);
-                            if (slide == null || !SlideHasP7_4Footer(slide, expectedFooterText))
-                                return false;
+                            if (slide == null)
+                            {
+                                missingFooterVisible = true;
+                                continue;
+                            }
+
+                            FooterPresence presence = GetFooterPresence(slide, expectedFooterText);
+                            if (!presence.FooterVisible) missingFooterVisible = true;
+                            if (!presence.SlideNumberVisible) missingSlideNumber = true;
+                            if (!presence.HasExpectedText)
+                            {
+                                if (string.IsNullOrWhiteSpace(presence.ActualText))
+                                {
+                                    missingFooterText = true;
+                                }
+                                else
+                                {
+                                    wrongFooterText = true;
+                                    if (firstWrongFooterText == null)
+                                        firstWrongFooterText = presence.ActualText.Trim();
+                                }
+                            }
                         }
                         finally { if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } } }
                     }
 
-                    return true;
+                    if (isSkipOnTitleEnabled
+                        && !missingFooterVisible
+                        && !missingSlideNumber
+                        && !missingFooterText
+                        && !wrongFooterText)
+                        return true;
+
+                    if (!isSkipOnTitleEnabled)
+                        PowerPointScoreExplanation.Note("タイトルスライドにフッターが表示されない設定になっていません。");
+                    if (wrongFooterText)
+                        PowerPointScoreExplanation.Note("フッターが「" + firstWrongFooterText + "」となっています。");
+                    else if (missingFooterText)
+                        PowerPointScoreExplanation.Note("フッターに「rabbitway.jp」が設定されていません。");
+                    if (missingSlideNumber)
+                        PowerPointScoreExplanation.Note("スライド番号が表示されていません。");
+                    if (missingFooterVisible && !missingFooterText && !wrongFooterText && !missingSlideNumber)
+                        PowerPointScoreExplanation.Note("タイトルスライド以外のフッターが表示されていません。");
+                    return false;
                 }
                 finally { if (slides != null) { try { Marshal.ReleaseComObject(slides); } catch { } } }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
-        private static bool SlideHasP7_4Footer(Slide slide, string expectedFooterText)
+        private struct FooterPresence
         {
-            if (slide == null || string.IsNullOrEmpty(expectedFooterText)) return false;
+            public bool FooterVisible;
+            public bool SlideNumberVisible;
+            public bool HasExpectedText;
+            public string ActualText;
+        }
+
+        private static FooterPresence GetFooterPresence(Slide slide, string expectedFooterText)
+        {
+            var presence = new FooterPresence();
+            if (slide == null || string.IsNullOrEmpty(expectedFooterText))
+                return presence;
+
             HeadersFooters hf = null;
             try
             {
                 hf = slide.HeadersFooters;
-                if (hf == null) return false;
+                if (hf == null) return presence;
 
-                bool footerVis = false;
-                try { footerVis = (hf.Footer.Visible == Microsoft.Office.Core.MsoTriState.msoTrue); } catch { }
-                if (!footerVis) return false;
-
-                bool snVis = false;
-                try { snVis = (hf.SlideNumber.Visible == Microsoft.Office.Core.MsoTriState.msoTrue); } catch { }
-                if (!snVis) return false;
+                try { presence.FooterVisible = (hf.Footer.Visible == Microsoft.Office.Core.MsoTriState.msoTrue); } catch { }
+                try { presence.SlideNumberVisible = (hf.SlideNumber.Visible == Microsoft.Office.Core.MsoTriState.msoTrue); } catch { }
 
                 string text = "";
                 try { text = hf.Footer?.Text ?? ""; } catch { }
-                return text.IndexOf(expectedFooterText, StringComparison.OrdinalIgnoreCase) >= 0;
+                presence.ActualText = text ?? "";
+                presence.HasExpectedText =
+                    presence.ActualText.IndexOf(expectedFooterText, StringComparison.OrdinalIgnoreCase) >= 0;
+                return presence;
             }
-            catch { return false; }
+            catch { return presence; }
             finally { if (hf != null) { try { Marshal.ReleaseComObject(hf); } catch { } } }
         }
 
@@ -360,18 +451,28 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
 
                 Slide slide5 = null;
                 Slide slide6 = null;
+                bool hasOnSlide5 = false;
+                bool hasOnSlide6 = false;
+                bool missingFooterText = false;
+                bool wrongFooterText = false;
+                string firstWrongFooterText = null;
                 try
                 {
                     slide5 = PowerPointCheckerCommon.GetSlideByNumber(pres, 5);
                     slide6 = PowerPointCheckerCommon.GetSlideByNumber(pres, 6);
-                    if (slide5 == null || slide6 == null) return false;
+                    if (slide5 == null || slide6 == null)
+                        return Miss("スライド5またはスライド6が見つかりません。");
 
-                    if (!SlideFooterContainsText(slide5, expectedFooterText)) return false;
-                    if (!SlideFooterContainsText(slide6, expectedFooterText)) return false;
+                    FooterPresence presence5 = GetFooterPresence(slide5, expectedFooterText);
+                    FooterPresence presence6 = GetFooterPresence(slide6, expectedFooterText);
+                    hasOnSlide5 = presence5.HasExpectedText;
+                    hasOnSlide6 = presence6.HasExpectedText;
+                    CollectFooterTextMiss(presence5, ref missingFooterText, ref wrongFooterText, ref firstWrongFooterText);
+                    CollectFooterTextMiss(presence6, ref missingFooterText, ref wrongFooterText, ref firstWrongFooterText);
                 }
                 finally
                 {
@@ -379,29 +480,66 @@ namespace Libraries.Group1
                     if (slide6 != null) { try { Marshal.ReleaseComObject(slide6); } catch { } }
                 }
 
+                bool hasOnOtherSlides = false;
                 Slides slides = null;
                 try
                 {
                     slides = pres.Slides;
-                    if (slides == null) return true;
-                    for (int i = 1; i <= slides.Count; i++)
+                    if (slides != null)
                     {
-                        if (i == 5 || i == 6) continue;
-                        Slide slide = null;
-                        try
+                        for (int i = 1; i <= slides.Count; i++)
                         {
-                            slide = slides[i];
-                            if (SlideFooterContainsText(slide, expectedFooterText))
-                                return false;
+                            if (i == 5 || i == 6) continue;
+                            Slide slide = null;
+                            try
+                            {
+                                slide = slides[i];
+                                if (SlideFooterContainsText(slide, expectedFooterText))
+                                {
+                                    hasOnOtherSlides = true;
+                                    break;
+                                }
+                            }
+                            finally { if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } } }
                         }
-                        finally { if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } } }
                     }
-                    return true;
                 }
                 finally { if (slides != null) { try { Marshal.ReleaseComObject(slides); } catch { } } }
+
+                if (hasOnSlide5 && hasOnSlide6 && !hasOnOtherSlides)
+                    return true;
+
+                if (!hasOnSlide5 || !hasOnSlide6)
+                {
+                    if (wrongFooterText)
+                        PowerPointScoreExplanation.Note("フッターが「" + firstWrongFooterText + "」となっています。");
+                    else if (missingFooterText)
+                        PowerPointScoreExplanation.Note("スライド5と6のフッターに「参考事例」が設定されていません。");
+                }
+                if (hasOnOtherSlides)
+                    PowerPointScoreExplanation.Note("他のスライドにも「参考事例」が表示されています。");
+                return false;
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
+        }
+
+        private static void CollectFooterTextMiss(
+            FooterPresence presence,
+            ref bool missingFooterText,
+            ref bool wrongFooterText,
+            ref string firstWrongFooterText)
+        {
+            if (presence.HasExpectedText)
+                return;
+            if (string.IsNullOrWhiteSpace(presence.ActualText))
+            {
+                missingFooterText = true;
+                return;
+            }
+            wrongFooterText = true;
+            if (firstWrongFooterText == null)
+                firstWrongFooterText = presence.ActualText.Trim();
         }
 
         private static bool SlideFooterContainsText(Slide slide, string searchText)
