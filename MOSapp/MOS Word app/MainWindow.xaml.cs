@@ -52,6 +52,7 @@ namespace MOS_Word_app
         private void ApplyExamineeTabState()
         {
             ApplyIdConfirmTabHeader();
+            ApplyCertiportNameDisplay();
             _viewModel.SelectedTabIndex = MosPracticeClient.ExamineeStore.IsRegistered
                 ? MosPracticeClient.ExamineeStore.PracticeTabIndex
                 : 0;
@@ -76,12 +77,33 @@ namespace MOS_Word_app
             ScoringLogList?.Reload();
             IdConfirmation?.Reload();
             ApplyIdConfirmTabHeader();
+            ApplyCertiportNameDisplay();
             _viewModel.SelectedTabIndex = 0;
         }
 
         private void IdConfirmation_Verified(object sender, EventArgs e)
         {
             ApplyIdConfirmTabHeader();
+            ApplyCertiportNameDisplay();
+        }
+
+        private void IdConfirmation_NameCaptured(object sender, string name)
+        {
+            ApplyCertiportNameDisplay(name);
+        }
+
+        private void ApplyCertiportNameDisplay(string name = null)
+        {
+            if (CertiportNameDisplay == null) return;
+            if (string.IsNullOrWhiteSpace(name) && MosPracticeClient.ExamineeStore.IsRegistered)
+                name = MosPracticeClient.ExamineeStore.Load()?.CertiportDisplayName;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                CertiportNameDisplay.Visibility = Visibility.Collapsed;
+                return;
+            }
+            CertiportNameDisplay.Text = "Certiport: " + name;
+            CertiportNameDisplay.Visibility = Visibility.Visible;
         }
 
         private void VariantPlaceholderButton_Click(object sender, RoutedEventArgs e)
