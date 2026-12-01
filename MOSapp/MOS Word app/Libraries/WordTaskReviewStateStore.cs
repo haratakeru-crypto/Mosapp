@@ -6,46 +6,76 @@ using Newtonsoft.Json;
 
 namespace MOS_Word_app
 {
+    /// <summary>教材と類題セットで解答済み／あとで見直すを分けるキー。</summary>
+    public sealed class WordTaskReviewScope
+    {
+        private WordTaskReviewScope(bool isVariant, int variantSetNo)
+        {
+            IsVariant = isVariant;
+            VariantSetNo = isVariant ? variantSetNo : 0;
+        }
+
+        public bool IsVariant { get; }
+        public int VariantSetNo { get; }
+        public string Key => IsVariant ? "v" + VariantSetNo : "t";
+
+        public static WordTaskReviewScope Textbook { get; } = new WordTaskReviewScope(false, 0);
+
+        public static WordTaskReviewScope Variant(int variantSetNo)
+        {
+            int setNo = variantSetNo < 1 ? 1 : variantSetNo;
+            return new WordTaskReviewScope(true, setNo);
+        }
+
+        public static WordTaskReviewScope FromMode(bool isVariantMode, int variantSetNo = 1)
+        {
+            return isVariantMode ? Variant(variantSetNo) : Textbook;
+        }
+    }
+
     /// <summary>
-    /// 類題の解答済み／あとで見直すをローカル JSON に残す。
+    /// 解答済み／あとで見直すを、教材と類題セット別にローカル JSON へ残す。
     /// アプリ終了後も残し、リセット・大学情報削除・Windows シャットダウンで消す。
     /// </summary>
     public static class WordTaskReviewStateStore
     {
-        private static readonly Dictionary<int, bool[]> CompletedStates = new Dictionary<int, bool[]>();
-        private static readonly Dictionary<int, bool[]> FlaggedStates = new Dictionary<int, bool[]>();
+        private static readonly Dictionary<string, Dictionary<int, bool[]>> CompletedByScope =
+            new Dictionary<string, Dictionary<int, bool[]>>();
+        private static readonly Dictionary<string, Dictionary<int, bool[]>> FlaggedByScope =
+            new Dictionary<string, Dictionary<int, bool[]>>();
         private static bool _loaded;
 
-        public static Dictionary<int, bool[]> Completed()
+        public static Dictionary<int, bool[]> Completed(WordTaskReviewScope scope)
         {
             EnsureLoaded();
-            return CompletedStates;
+            return Bucket(CompletedByScope, scope);
         }
 
-        public static Dictionary<int, bool[]> Flagged()
+        public static Dictionary<int, bool[]> Flagged(WordTaskReviewScope scope)
         {
             EnsureLoaded();
-            return FlaggedStates;
+            return Bucket(FlaggedByScope, scope);
         }
 
-        public static void ClearProject(int projectId)
+        public static void ClearProject(WordTaskReviewScope scope, int projectId)
         {
-            Completed().Remove(projectId);
-            Flagged().Remove(projectId);
+            Completed(scope).Remove(projectId);
+            Flagged(scope).Remove(projectId);
             Persist();
         }
 
-        public static void Clear()
+        public static void Clear(WordTaskReviewScope scope)
         {
-            Completed().Clear();
-            Flagged().Clear();
+            Completed(scope).Clear();
+            Flagged(scope).Clear();
             Persist();
         }
 
+        /// <summary>大学情報削除後など、メモリ上の全スコープを捨てる（ファイルは ExamineeStore.Delete 側）。</summary>
         public static void Discard()
         {
-            CompletedStates.Clear();
-            FlaggedStates.Clear();
+            CompletedByScope.Clear();
+            FlaggedByScope.Clear();
             _loaded = true;
         }
 
@@ -58,9 +88,14 @@ namespace MOS_Word_app
                 var file = new WordTaskReviewStateFile
                 {
                     UserKey = CurrentUserKey(),
-                    Completed = ToLists(CompletedStates),
-                    Flagged = ToLists(FlaggedStates)
+                    Scopes = new Dictionary<string, WordTaskReviewScopeFile>()
                 };
+
+                foreach (var kv in CompletedByScope)
+                    ScopeFile(file, kv.Key).Completed = ToLists(kv.Value);
+                foreach (var kv in FlaggedByScope)
+                    ScopeFile(file, kv.Key).Flagged = ToLists(kv.Value);
+
                 File.WriteAllText(
                     ExamineeStore.WordTaskReviewStatePath,
                     JsonConvert.SerializeObject(file, Formatting.Indented));
@@ -89,8 +124,26 @@ namespace MOS_Word_app
                 if (!string.Equals(file.UserKey ?? "", CurrentUserKey(), StringComparison.Ordinal))
                     return;
 
-                CopyInto(CompletedStates, ToArrays(file.Completed));
-                CopyInto(FlaggedStates, ToArrays(file.Flagged));
+                if (file.Scopes != null && file.Scopes.Count > 0)
+                {
+                    foreach (var kv in file.Scopes)
+                    {
+                        if (string.IsNullOrEmpty(kv.Key) || kv.Value == null)
+                            continue;
+                        CompletedByScope[kv.Key] = ToArrays(kv.Value.Completed);
+                        FlaggedByScope[kv.Key] = ToArrays(kv.Value.Flagged);
+                    }
+                    return;
+                }
+
+                // 旧形式（類題のみ・Scopes なし）→ 類題セット1 に移行
+                if ((file.Completed != null && file.Completed.Count > 0)
+                    || (file.Flagged != null && file.Flagged.Count > 0))
+                {
+                    string legacyKey = WordTaskReviewScope.Variant(1).Key;
+                    CompletedByScope[legacyKey] = ToArrays(file.Completed);
+                    FlaggedByScope[legacyKey] = ToArrays(file.Flagged);
+                }
             }
             catch (Exception ex)
             {
@@ -98,18 +151,34 @@ namespace MOS_Word_app
             }
         }
 
-        private static void CopyInto(Dictionary<int, bool[]> target, Dictionary<int, bool[]> source)
+        private static Dictionary<int, bool[]> Bucket(
+            Dictionary<string, Dictionary<int, bool[]>> store,
+            WordTaskReviewScope scope)
         {
-            target.Clear();
-            if (source == null)
-                return;
-            foreach (var kv in source)
-                target[kv.Key] = kv.Value;
+            string key = (scope ?? WordTaskReviewScope.Textbook).Key;
+            if (!store.TryGetValue(key, out Dictionary<int, bool[]> bucket) || bucket == null)
+            {
+                bucket = new Dictionary<int, bool[]>();
+                store[key] = bucket;
+            }
+
+            return bucket;
         }
 
         private static string CurrentUserKey()
         {
             return ExamineeStore.VocabUserKey(ExamineeStore.Load()) ?? "";
+        }
+
+        private static WordTaskReviewScopeFile ScopeFile(WordTaskReviewStateFile file, string key)
+        {
+            if (!file.Scopes.TryGetValue(key, out WordTaskReviewScopeFile scope) || scope == null)
+            {
+                scope = new WordTaskReviewScopeFile();
+                file.Scopes[key] = scope;
+            }
+
+            return scope;
         }
 
         private static Dictionary<int, List<bool>> ToLists(Dictionary<int, bool[]> source)
@@ -135,6 +204,15 @@ namespace MOS_Word_app
         private sealed class WordTaskReviewStateFile
         {
             public string UserKey { get; set; }
+            public Dictionary<string, WordTaskReviewScopeFile> Scopes { get; set; }
+            /// <summary>旧形式互換。新規 Persist では書かない。</summary>
+            public Dictionary<int, List<bool>> Completed { get; set; }
+            /// <summary>旧形式互換。新規 Persist では書かない。</summary>
+            public Dictionary<int, List<bool>> Flagged { get; set; }
+        }
+
+        private sealed class WordTaskReviewScopeFile
+        {
             public Dictionary<int, List<bool>> Completed { get; set; }
             public Dictionary<int, List<bool>> Flagged { get; set; }
         }

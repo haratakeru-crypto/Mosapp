@@ -34,6 +34,21 @@ namespace MOS_PowerPoint_app
             try { PPLogReader.WriteVariantSetNo(variantSetNo); } catch { }
             try { PPLogReader.RequestOpenTaskEvidenceFlush(projectId); } catch { }
 
+            // 開いているタスクの破壊判定を課題開始時ベースラインで確定（採点でベースラインを消さない）。
+            bool destructiveConfirmed = false;
+            try
+            {
+                using (var grader = new PowerPointGrader())
+                {
+                    if (grader.Connect())
+                        destructiveConfirmed = grader.LogOpenTaskBaselineDiffOnce(projectId);
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine("[PowerPointVariantScoring] LogOpenTaskBaselineDiffOnce: " + ex.Message);
+            }
+
             object checker = TryCreateChecker(groupId, projectId);
             foreach (VariantTaskText task in tasks)
             {
@@ -44,7 +59,7 @@ namespace MOS_PowerPoint_app
                     // 採点は Task.Run から呼ばれるため、PowerPoint COM を直列化する。
                     lock (PowerPointCheckerCommon.PowerPointComInteropSync)
                     {
-                        if (!TryPassDestructiveGate(projectId, task.TaskId, attemptNo, variantSetNo))
+                        if (!TryPassDestructiveGate(projectId, task.TaskId, attemptNo, variantSetNo, destructiveConfirmed))
                         {
                             Debug.WriteLine(
                                 $"[PowerPointVariantScoring] P{projectId}-T{task.TaskId}-A{attemptNo} V{variantSetNo}: FAIL destructive gate");
@@ -79,15 +94,19 @@ namespace MOS_PowerPoint_app
 
         /// <summary>
         /// 教材 GradeTask / WordGradingGate 相当。
-        /// ① destructive ログ ② 許可外 [Op] ③ スナップショット差分（一致タスクのみ）。
+        /// ① destructive ログ ② 許可外 [Op] ③ スナップショット差分（破壊判定未確定時のみ・一致タスク）。
         /// </summary>
-        private static bool TryPassDestructiveGate(int projectId, int taskId, int attemptNo, int variantSetNo)
+        private static bool TryPassDestructiveGate(
+            int projectId, int taskId, int attemptNo, int variantSetNo, bool skipSnapshotCompare = false)
         {
             if (PPLogReader.HasLoggedDestructiveError(projectId, taskId, attemptNo, variantSetNo))
                 return false;
 
             if (PPLogReader.HasDisallowedOperations(projectId, taskId, attemptNo, AllowedOperationTypes))
                 return false;
+
+            if (skipSnapshotCompare)
+                return true;
 
             var exemptFlags = PPVariantValidationConfig.ResolveExemptFlags(variantSetNo, projectId, taskId);
             // デルタ判定も variantSetNo を明示渡し（temp 未設定時に教材1-3ルールへ落ちるのを防ぐ）

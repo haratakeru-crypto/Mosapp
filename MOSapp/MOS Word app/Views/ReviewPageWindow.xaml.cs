@@ -447,50 +447,75 @@ namespace MOS_Word_app.Views
 
             public void Update(string message, int completed, int total)
             {
+                // Excel と同様、メッセージ側に（完了/総数）を含める。ここでは二重付与しない。
                 if (_message != null)
-                    _message.Text = total > 0 ? $"{message}（{completed}/{total}）" : message;
+                    _message.Text = message ?? string.Empty;
                 if (_progress == null)
                     return;
                 int safeTotal = Math.Max(total, 1);
+                _progress.IsIndeterminate = false;
                 _progress.Maximum = safeTotal;
                 _progress.Value = Math.Max(0, Math.Min(completed, safeTotal));
             }
         }
+
+        private const string BatchScoringWaitNotice =
+            "表示されているファイルは操作せず、そのままお待ちください。";
 
         private static ScoringProgressOverlay CreateScoringProgressOverlay()
         {
             var message = new TextBlock
             {
                 Text = "採点の準備をしています...",
-                FontSize = 14,
+                FontSize = 18,
                 TextWrapping = TextWrapping.Wrap,
                 TextAlignment = TextAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Margin = new Thickness(0, 0, 0, 12)
+                HorizontalAlignment = HorizontalAlignment.Center,
+                MaxWidth = 320,
+                Margin = new Thickness(0, 0, 0, 12),
+                Foreground = new SolidColorBrush(Color.FromRgb(30, 64, 175))
             };
             var progress = new ProgressBar
             {
-                Height = 14,
+                Height = 20,
+                Width = 320,
                 IsIndeterminate = false,
                 Minimum = 0,
                 Maximum = 1,
                 Value = 0
             };
+            var waitNotice = new TextBlock
+            {
+                Text = BatchScoringWaitNotice,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                MaxWidth = 320,
+                Margin = new Thickness(0, 12, 0, 0),
+                Foreground = new SolidColorBrush(Color.FromRgb(31, 41, 55))
+            };
             var window = new Window
             {
                 Title = "採点中",
-                Width = 360,
-                Height = 150,
+                Width = 380,
+                MinHeight = 140,
+                SizeToContent = SizeToContent.Height,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                WindowStyle = WindowStyle.ToolWindow,
+                WindowStyle = WindowStyle.None,
                 ResizeMode = ResizeMode.NoResize,
                 ShowInTaskbar = false,
                 Topmost = true,
+                Background = new SolidColorBrush(Color.FromRgb(255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(30, 64, 175)),
+                BorderThickness = new Thickness(2),
                 Content = new StackPanel
                 {
-                    Margin = new Thickness(16, 14, 16, 14),
+                    Margin = new Thickness(24),
+                    HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Children = { message, progress }
+                    Children = { message, progress, waitNotice }
                 }
             };
             return new ScoringProgressOverlay(window, message, progress);
@@ -619,14 +644,10 @@ namespace MOS_Word_app.Views
                 // UI更新の機会を与える
                 await System.Threading.Tasks.Task.Delay(100);
                 
-                // UiTestAppBarWindow（Word用バー）を非表示にする
-                await Dispatcher.InvokeAsync(() => {
-                    var appBarWindows = System.Windows.Application.Current.Windows.OfType<UiTestAppBarWindow>().ToList();
-                    foreach (var appBar in appBarWindows)
-                    {
-                        appBar.Hide();
-                    }
-                }, DispatcherPriority.Background);
+                // Excel HideExamChromeForScoring 相当（タイマー停止込み）
+                await Dispatcher.InvokeAsync(
+                    HideExamChromeForScoring,
+                    DispatcherPriority.Background);
                 
                 // 採点中オーバーレイ（PowerPoint版と同様・最前面維持）
                 scoringOverlay = CreateScoringProgressOverlay();
@@ -634,41 +655,54 @@ namespace MOS_Word_app.Views
                 scoringOverlay.Window.Activate();
                 overlayKeepOnTopTimer = StartScoringOverlayKeepOnTopTimer(scoringOverlay.Window);
                 await System.Threading.Tasks.Task.Yield();
+
+                // 受講者の Word 操作・閉じを防ぐ（採点オーバーレイと併用、ダイアログは出さない）
+                WordStartupInputGate.BeginBatch();
                 
                 // 全プロジェクト一括採点（結果画面の 〇/✖ 表示用）
-                await System.Threading.Tasks.Task.Run(() =>
+                try
                 {
-                    if (_isVariantMode)
+                    await System.Threading.Tasks.Task.Run(() =>
                     {
-                        WordVariantScoring.ScoreAllProjects(
-                            _groupId,
-                            scoringProjectIds,
-                            (message, completed, total) =>
-                            {
-                                Dispatcher.BeginInvoke(new Action(() =>
+                        if (_isVariantMode)
+                        {
+                            WordVariantScoring.ScoreAllProjects(
+                                _groupId,
+                                scoringProjectIds,
+                                (message, completed, total) =>
                                 {
-                                    if (scoringOverlay?.Window == null || !scoringOverlay.Window.IsVisible)
-                                        return;
-                                    scoringOverlay.Update(message, completed, total);
-                                }));
-                            });
-                    }
-                    else
-                    {
-                        WordBatchScoring.ScoreAllProjects(
-                            _groupId,
-                            scoringProjectIds,
-                            (message, completed, total) =>
-                            {
-                                Dispatcher.BeginInvoke(new Action(() =>
+                                    Dispatcher.BeginInvoke(new Action(() =>
+                                    {
+                                        if (scoringOverlay?.Window == null || !scoringOverlay.Window.IsVisible)
+                                            return;
+                                        scoringOverlay.Update(message, completed, total);
+                                    }));
+                                });
+                        }
+                        else
+                        {
+                            WordBatchScoring.ScoreAllProjects(
+                                _groupId,
+                                scoringProjectIds,
+                                (message, completed, total) =>
                                 {
-                                    if (scoringOverlay?.Window == null || !scoringOverlay.Window.IsVisible)
-                                        return;
-                                    scoringOverlay.Update(message, completed, total);
-                                }));
-                            });
-                    }
-                });
+                                    Dispatcher.BeginInvoke(new Action(() =>
+                                    {
+                                        if (scoringOverlay?.Window == null || !scoringOverlay.Window.IsVisible)
+                                            return;
+                                        scoringOverlay.Update(message, completed, total);
+                                    }));
+                                });
+                        }
+                    });
+                }
+                finally
+                {
+                    // Quit 前に必ず入力を復旧する
+                    WordStartupInputGate.EndBatch();
+                    WordStartupInputGate.EnsureWordInputEnabled();
+                }
+
                 int resultVariantSetNo = _isVariantMode ? WordVariantScoring.DefaultVariantSetNo : 0;
                 ScoreResultStore.SnapshotGroup(_groupId, resultVariantSetNo);
                 try
@@ -696,10 +730,7 @@ namespace MOS_Word_app.Views
                     System.Diagnostics.Debug.WriteLine("[ReviewPageWindow] Scoring log save: " + logEx.Message);
                 }
 
-                // 一括採点用の小窓レイアウトから試験用へ戻す（Word を閉じる前）
-                await System.Threading.Tasks.Task.Run(() =>
-                    WordWindowLayoutHelper.PositionWordForExamMode());
-                
+                // 直後に Word を閉じるため、試験レイアウトへの戻しは省略（文書0件時の COM 例外・待ちも避ける）
                 overlayKeepOnTopTimer?.Stop();
                 overlayKeepOnTopTimer = null;
                 if (scoringOverlay != null)
@@ -708,13 +739,16 @@ namespace MOS_Word_app.Views
                     scoringOverlay = null;
                 }
                 
-                // Wordアプリケーションを閉じる
-                await System.Threading.Tasks.Task.Run(() => CloseWordApplication());
+                // Excel と同様: Quit はすぐ発行し、プロセス退出待ちは裏で進める（結果画面を待たせない）
+                await System.Threading.Tasks.Task.Run(() => BeginCloseWordApplicationAfterScoring());
                 
                 // 結果画面ウィンドウを表示（flaggedStates, viewedStates, groupId を渡して時間切れ対応）
                 ResultWindow resultWindow = null;
                 await Dispatcher.InvokeAsync(() =>
                 {
+                    // 結果表示直前にもう一度隠す（配置処理等で AppBar が戻っていても落とす）
+                    HideExamChromeForScoring();
+
                     resultWindow = new ResultWindow(
                         flaggedSnapshot,
                         _projectTaskViewedStates,
@@ -730,6 +764,7 @@ namespace MOS_Word_app.Views
                         if (uiTestAppBar != null)
                         {
                             uiTestAppBar.Show();
+                            uiTestAppBar.ResumeChromeTimers();
                             uiTestAppBar.Activate();
                             uiTestAppBar.SetReturnToResultMode(resultWindow);
                             uiTestAppBar.ApplyExamWindowLayout();
@@ -755,6 +790,8 @@ namespace MOS_Word_app.Views
             }
             catch (Exception ex)
             {
+                try { WordStartupInputGate.EndBatch(); } catch { }
+                try { WordStartupInputGate.EnsureWordInputEnabled(); } catch { }
                 if (scoringOverlay != null)
                 {
                     overlayKeepOnTopTimer?.Stop();
@@ -800,56 +837,64 @@ namespace MOS_Word_app.Views
             }
         }
         
-        private void CloseWordApplication()
+        /// <summary>
+        /// 一括採点〜結果表示中は AppBar / Main を隠す（Excel HideExamChromeForScoring 相当）。
+        /// </summary>
+        private void HideExamChromeForScoring()
         {
             try
             {
-                System.Diagnostics.Debug.WriteLine("[ReviewPageWindow] Closing Word application...");
-                WordApp wordApp = null;
-                try
+                foreach (var appBar in Application.Current.Windows.OfType<UiTestAppBarWindow>().ToList())
                 {
-                    wordApp = (WordApp)Marshal.GetActiveObject("Word.Application");
-                }
-                catch (COMException)
-                {
-                    System.Diagnostics.Debug.WriteLine("[ReviewPageWindow] Word application not found");
-                    return;
+                    try { appBar.SuspendChromeWhileHidden(); }
+                    catch (InvalidOperationException) { /* already closing */ }
                 }
 
-                bool quitSucceeded = false;
-                try
+                foreach (var appBar in Application.Current.Windows.OfType<AppBarWindow>().ToList())
                 {
-                    CloseAllWordDocumentsResilient(wordApp);
                     try
                     {
-                        wordApp.Quit(SaveChanges: false);
-                        quitSucceeded = true;
-                        System.Diagnostics.Debug.WriteLine("[ReviewPageWindow] Word Quit succeeded");
+                        if (appBar.IsVisible)
+                            appBar.Hide();
                     }
-                    catch (Exception ex)
-                    {
-                        System.Diagnostics.Debug.WriteLine($"[ReviewPageWindow] Word Quit failed: {ex.Message}");
-                    }
-                }
-                finally
-                {
-                    if (wordApp != null)
-                    {
-                        try { Marshal.ReleaseComObject(wordApp); } catch { }
-                    }
+                    catch (InvalidOperationException) { /* already closing */ }
                 }
 
-                Thread.Sleep(quitSucceeded ? 200 : 500);
-
-                if (!quitSucceeded || Process.GetProcessesByName("WINWORD").Length > 0)
-                {
-                    System.Diagnostics.Debug.WriteLine("[ReviewPageWindow] Killing WINWORD process(es) as last resort");
-                    KillWinWordProcesses();
-                }
+                var mainWindow = Application.Current.Windows.OfType<MOS_Word_app.MainWindow>().FirstOrDefault();
+                if (mainWindow != null && mainWindow.IsVisible)
+                    mainWindow.Hide();
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"[ReviewPageWindow] Error in CloseWordApplication: {ex.Message}");
+                System.Diagnostics.Debug.WriteLine(
+                    "[ReviewPageWindow] HideExamChromeForScoring: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 一括採点後の Word 終了。PID／世代付き EndExam 経路に統一（新セッションを誤 Quit しない）。
+        /// </summary>
+        private void BeginCloseWordApplicationAfterScoring()
+        {
+            try
+            {
+                // Quit 前の保険。一括採点ゲートが残っていても Word を操作不能のままにしない。
+                WordStartupInputGate.EndBatch();
+                WordStartupInputGate.EnsureWordInputEnabled();
+            }
+            catch { }
+
+            try
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[ReviewPageWindow] Closing Word application via BeginShutdownWordForEndExam...");
+                // 文書クローズは ShutdownWordOnCurrentSta 側で実施。UI は待たない。
+                WordApplicationManager.BeginShutdownWordForEndExam("ScoreAll");
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    $"[ReviewPageWindow] Error in BeginCloseWordApplicationAfterScoring: {ex.Message}");
             }
         }
 
@@ -919,20 +964,6 @@ namespace MOS_Word_app.Views
             return wordApp.Documents.Count < countBefore;
         }
 
-        private static void KillWinWordProcesses()
-        {
-            try
-            {
-                foreach (var process in Process.GetProcessesByName("WINWORD"))
-                {
-                    try { process.Kill(); } catch { }
-                }
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"[ReviewPageWindow] KillWinWordProcesses error: {ex.Message}");
-            }
-        }
     }
     
     /// <summary>

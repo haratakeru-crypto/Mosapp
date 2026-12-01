@@ -5,8 +5,8 @@
              Background="#F0F0F3">
     <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
+            <RowDefinition x:Name="TopRow" Height="Auto"/>
+            <RowDefinition x:Name="WebViewRow" Height="*"/>
         </Grid.RowDefinitions>
         <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto">
             <StackPanel Margin="32,24,32,8" MaxWidth="720" HorizontalAlignment="Left">
@@ -63,8 +63,21 @@
                 </Border>
             </StackPanel>
         </ScrollViewer>
-        <Border Grid.Row="1" Margin="24,0,24,24" BorderBrush="#D1D5DB" BorderThickness="1" Background="White">
-            <wv2:WebView2 x:Name="CertiportWebView"/>
-        </Border>
+        <Grid x:Name="WebViewHost" Grid.Row="1" Margin="24,0,24,24" Visibility="Collapsed" ClipToBounds="True">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <StackPanel Grid.Row="0" Margin="0,0,0,8">
+                <TextBlock x:Name="WebViewGuideText" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold"
+                           Foreground="#B45309"
+                           Text="Certiport の画面で必要な入力を完了してください。完了すると自動で名前を読み取ります。"/>
+                <TextBlock x:Name="DiagnosticPathText" TextWrapping="Wrap" FontSize="11" Foreground="#6B7280"
+                           Margin="0,4,0,0" Visibility="Collapsed"/>
+            </StackPanel>
+            <Border x:Name="WebViewBorder" Grid.Row="1" BorderBrush="#D1D5DB" BorderThickness="1" Background="White">
+                <wv2:WebView2 x:Name="CertiportWebView"/>
+            </Border>
+        </Grid>
     </Grid>
 </UserControl>

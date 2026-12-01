@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.IO;
 using System.IO.Packaging;
 using System.Linq;
@@ -17,6 +18,12 @@ namespace Libraries.Group1
     {
         private const string ExpectedSlideTitleP8_1 = "見せる！スライドの基本ルール";
 
+        private static bool Miss(string reason)
+        {
+            PowerPointScoreExplanation.Note(reason);
+            return false;
+        }
+
         /// <summary>P8-1: 表スタイル「中間スタイル4-アクセント4」・行交互なし（旧9-2、対象スライド・スタイル名差分）。</summary>
         public bool CheckTask_1_8_01()
         {
@@ -24,17 +31,25 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Slide slide = null;
                 try
                 {
                     slide = PowerPointCheckerCommon.GetSlideByTitlePlaceholderExact(pres, ExpectedSlideTitleP8_1);
-                    if (slide == null) return false;
+                    if (slide == null)
+                        return Miss("スライド「見せる！スライドの基本ルール」が見つかりません。");
+
                     PptShapes shapes = null;
                     try
                     {
                         shapes = slide.Shapes;
-                        if (shapes == null) return false;
+                        if (shapes == null) return Miss(PowerPointScoreExplanation.UnavailableText);
+
+                        bool foundTable = false;
+                        bool foundCorrectStyle = false;
+                        bool bandingOn = false;
+                        string firstWrongStyleName = null;
+
                         for (int i = 1; i <= shapes.Count; i++)
                         {
                             PptShape sh = null;
@@ -47,20 +62,38 @@ namespace Libraries.Group1
                                 {
                                     table = sh.Table;
                                     if (table == null) continue;
+                                    foundTable = true;
+
+                                    bool styleOk = false;
                                     TableStyle ts = null;
                                     try
                                     {
                                         ts = table.Style;
-                                        if (ts == null) continue;
                                         string styleName = "";
-                                        try { styleName = ts.Name ?? ""; } catch { }
-                                        if (!IsP8_1TargetTableStyle(styleName)) continue;
-                                        if (!table.HorizBanding) return true;
+                                        try { styleName = ts != null ? (ts.Name ?? "") : ""; } catch { }
+                                        styleOk = IsP8_1TargetTableStyle(styleName);
+                                        if (styleOk)
+                                        {
+                                            foundCorrectStyle = true;
+                                        }
+                                        else if (firstWrongStyleName == null)
+                                        {
+                                            firstWrongStyleName = (styleName ?? "").Trim();
+                                        }
                                     }
                                     finally
                                     {
                                         if (ts != null) { try { Marshal.ReleaseComObject(ts); } catch { } }
                                     }
+
+                                    bool horizBanding = false;
+                                    try { horizBanding = table.HorizBanding; } catch { }
+                                    if (horizBanding)
+                                        bandingOn = true;
+
+                                    // 正解スタイルかつ交互オフなら合格。
+                                    if (styleOk && !horizBanding)
+                                        return true;
                                 }
                                 finally
                                 {
@@ -72,6 +105,19 @@ namespace Libraries.Group1
                                 if (sh != null) { try { Marshal.ReleaseComObject(sh); } catch { } }
                             }
                         }
+
+                        if (!foundTable)
+                            return Miss("スライド「見せる！スライドの基本ルール」に表が見つかりません。");
+
+                        if (!foundCorrectStyle)
+                        {
+                            if (IsP8_1NoStyleName(firstWrongStyleName))
+                                PowerPointScoreExplanation.Note("表のスタイルが「中間スタイル4-アクセント4」になっていません。");
+                            else
+                                PowerPointScoreExplanation.Note("表のスタイルが「" + firstWrongStyleName + "」となっています。");
+                        }
+                        if (bandingOn)
+                            PowerPointScoreExplanation.Note("行が1行おきに変更されています。");
                         return false;
                     }
                     finally
@@ -84,7 +130,7 @@ namespace Libraries.Group1
                     if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally
             {
                 if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } }
@@ -106,6 +152,18 @@ namespace Libraries.Group1
             return isMedium4 && isAccent4;
         }
 
+        /// <summary>初期の「スタイルなし」相当。名前が空、またはスタイルなし表記。</summary>
+        private static bool IsP8_1NoStyleName(string styleName)
+        {
+            if (string.IsNullOrWhiteSpace(styleName))
+                return true;
+            string s = styleName.Replace("　", "").Replace(" ", "").Trim();
+            return s.Equals("スタイルなし", StringComparison.OrdinalIgnoreCase)
+                || s.Equals("NoStyle", StringComparison.OrdinalIgnoreCase)
+                || s.IndexOf("スタイルなし", StringComparison.OrdinalIgnoreCase) >= 0
+                || s.IndexOf("No Style", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         private const float P8_2TintTarget = 0.8f;
         private const float P8_2TintTolerance = 0.12f;
 
@@ -116,33 +174,42 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Slide slide = null;
                 try
                 {
                     slide = PowerPointCheckerCommon.GetSlideByNumber(pres, 1);
-                    if (slide == null) return false;
+                    if (slide == null) return Miss("スライド1が見つかりません。");
                     Microsoft.Office.Interop.PowerPoint.ShapeRange bg = null;
                     try
                     {
                         bg = slide.Background;
-                        if (bg == null) return false;
+                        if (bg == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                         Microsoft.Office.Interop.PowerPoint.FillFormat fill = null;
                         try
                         {
                             fill = bg.Fill;
-                            if (fill == null) return false;
-                            if (fill.Visible != MsoTriState.msoTrue) return false;
+                            if (fill == null) return Miss(PowerPointScoreExplanation.UnavailableText);
+                            if (fill.Visible != MsoTriState.msoTrue)
+                                return Miss("スライド1の背景が「濃い緑、テキスト2、白+基本色80%」になっていません。");
+
                             Microsoft.Office.Interop.PowerPoint.ColorFormat cf = null;
                             try
                             {
                                 cf = fill.ForeColor;
-                                if (cf == null) return false;
-                                if (cf.ObjectThemeColor != MsoThemeColorIndex.msoThemeColorText2)
-                                    return false;
-                                if (!TryGetThemeColorAdjustment(cf, out float adjustment))
-                                    return false;
-                                return Math.Abs(adjustment - P8_2TintTarget) <= P8_2TintTolerance;
+                                if (cf == null) return Miss(PowerPointScoreExplanation.UnavailableText);
+
+                                bool themeOk = cf.ObjectThemeColor == MsoThemeColorIndex.msoThemeColorText2;
+                                bool tintOk = false;
+                                float adjustment = 0f;
+                                bool hasAdjustment = TryGetThemeColorAdjustment(cf, out adjustment);
+                                if (hasAdjustment)
+                                    tintOk = Math.Abs(adjustment - P8_2TintTarget) <= P8_2TintTolerance;
+
+                                if (themeOk && tintOk)
+                                    return true;
+
+                                return Miss("スライド1の背景が「濃い緑、テキスト2、白+基本色80%」になっていません。");
                             }
                             finally
                             {
@@ -164,7 +231,7 @@ namespace Libraries.Group1
                     if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally
             {
                 if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } }
@@ -206,30 +273,29 @@ namespace Libraries.Group1
         {
             if (PPLogReader.HasTask8_3SlideSize16x9Executed())
                 return true;
-            return TryPageSetupFitToScreen16x9ViaCom();
-        }
 
-        private static bool TryPageSetupFitToScreen16x9ViaCom()
-        {
             Presentation pres = null;
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 PageSetup pageSetup = null;
                 try
                 {
                     pageSetup = pres.PageSetup;
-                    if (pageSetup == null) return false;
-                    return IsPageSetupFitToScreen16x9(pageSetup);
+                    if (pageSetup == null) return Miss(PowerPointScoreExplanation.UnavailableText);
+                    if (IsPageSetupFitToScreen16x9(pageSetup))
+                        return true;
+
+                    return Miss("スライドのサイズが「画面に合わせる16：9」になっていません。");
                 }
-                catch { return false; }
+                catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
                 finally
                 {
                     if (pageSetup != null) { try { Marshal.ReleaseComObject(pageSetup); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally
             {
                 if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } }
@@ -267,38 +333,62 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 PageSetup pageSetup = null;
                 try
                 {
                     pageSetup = pres.PageSetup;
-                    if (pageSetup == null) return false;
+                    if (pageSetup == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                     float w = (float)pageSetup.SlideWidth;
                     float h = (float)pageSetup.SlideHeight;
                     float expectedWidthPt = P8_4ExpectedWidthCm * P8_4CmToPt;
                     float expectedHeightPt = P8_4ExpectedHeightCm * P8_4CmToPt;
-                    return Math.Abs(w - expectedWidthPt) < P8_4DimensionTolerancePt
-                        && Math.Abs(h - expectedHeightPt) < P8_4DimensionTolerancePt;
+                    bool widthOk = Math.Abs(w - expectedWidthPt) < P8_4DimensionTolerancePt;
+                    bool heightOk = Math.Abs(h - expectedHeightPt) < P8_4DimensionTolerancePt;
+                    if (widthOk && heightOk)
+                        return true;
+
+                    float wCm = PtToCm(w);
+                    float hCm = PtToCm(h);
+                    return Miss(
+                        "スライドの大きさが幅「" + FormatCm(wCm) + "」cm、高さ「" + FormatCm(hCm) + "」cmとなっています。");
                 }
-                catch { return false; }
+                catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
                 finally
                 {
                     if (pageSetup != null) { try { Marshal.ReleaseComObject(pageSetup); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally
             {
                 if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } }
             }
         }
 
+        private static float PtToCm(float pt)
+        {
+            return pt * 2.54f / 72f;
+        }
+
+        private static string FormatCm(float cm)
+        {
+            return cm.ToString("0.##", CultureInfo.InvariantCulture);
+        }
+
         /// <summary>P8-5: 表示グレースケール証跡＋スライド2イラスト「明るいグレースケール」（旧10-4、スライド・モード差分）。</summary>
         public bool CheckTask_1_8_05()
         {
-            if (!PPLogReader.HasTask8_5GrayscaleExecuted())
-                return false;
-            return Slide2HasLightGrayscaleIllustration();
+            bool grayscaleOk = PPLogReader.HasTask8_5GrayscaleExecuted();
+            bool illustrationOk = Slide2HasLightGrayscaleIllustration();
+            if (grayscaleOk && illustrationOk)
+                return true;
+
+            if (!grayscaleOk)
+                PowerPointScoreExplanation.Note("スライドがグレースケールで表示されていません。");
+            if (!illustrationOk)
+                PowerPointScoreExplanation.Note("スライド2のイラストが「明るいグレースケール」になっていません。");
+            return false;
         }
 
         private static bool Slide2HasLightGrayscaleIllustration()

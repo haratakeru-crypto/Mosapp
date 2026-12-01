@@ -92,7 +92,7 @@
 ### 2-6. 採点ゲート接続
 
 - [ ] `WordGradingGate` に `HasDisallowedOperations` 判定を接続
-- [ ] 判定 NG 時は `WordChecker` 未実行で false を返す
+- [x] ~~判定 NG 時は `WordChecker` 未実行で false を返す~~ → **2026-11-20 更新**: ゲート失敗後も WordChecker を実行し、詳細理由と破壊的理由を併記する（最終正誤は `gatePassed && checkerResult`）
 - [ ] 再採点経路（`ScoreSingleTask`）で同様動作を確認
 
 ### 2-7. フェーズ1受け入れ
@@ -255,7 +255,19 @@
 
 ---
 
-## 8. 完了記録
+## 8. 詳細理由と破壊的操作の併記（2026-11-20）
+
+- [x] 教材一括（`WordBatchScoring.ScoreProject`）でゲート失敗後もチェッカー実行
+- [x] 教材1問再採点（`WordBatchScoring.ScoreSingleTask`）で同様
+- [x] 画面採点（`UiTestAppBarWindow`）で同様。`CurrentVariantSetNo` をゲートへ渡す
+- [x] 類題一括・1問再採点（`WordVariantScoring`）で同様。ゲート前に `ClearCheckerReason`
+- [x] 例外時は `UnavailableText` を Note して破壊的理由と併記（`unavailable:true` 直指定は使わない）
+- [x] 最終正誤は `gatePassed && checkerResult`
+- 詳細: `Word詳細理由と破壊的操作の併記_改修メモ.md`
+
+---
+
+## 9. 完了記録
 
 - 着手日:
 - 完了日:

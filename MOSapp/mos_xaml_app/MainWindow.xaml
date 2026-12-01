@@ -29,7 +29,14 @@
                         HorizontalAlignment="Right"
                         VerticalAlignment="Center"
                         Margin="0,0,10,10">
-                
+                <TextBlock x:Name="CertiportNameDisplay"
+                           FontSize="14"
+                           FontWeight="SemiBold"
+                           Foreground="#1F2937"
+                           VerticalAlignment="Center"
+                           Margin="0,0,20,0"
+                           Visibility="Collapsed"/>
+
                 <!-- 採点ボタンの表示 -->
                 <CheckBox Content="採点ボタンの表示"
                           IsChecked="{Binding ShowScoreButton, Mode=TwoWay}"
@@ -257,7 +264,8 @@
             </TabItem>
             <TabItem x:Name="IdConfirmationTab" Header="ID確認">
                 <mos:CertiportIdConfirmationControl x:Name="IdConfirmation"
-                                                   Verified="IdConfirmation_Verified"/>
+                                                   Verified="IdConfirmation_Verified"
+                                                   NameCaptured="IdConfirmation_NameCaptured"/>
             </TabItem>
             <TabItem Header="類題">
                 <ScrollViewer Background="#F0F0F3">

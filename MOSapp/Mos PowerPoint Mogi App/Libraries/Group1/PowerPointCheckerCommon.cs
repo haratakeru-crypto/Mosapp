@@ -285,10 +285,24 @@ namespace Libraries.Group1
         /// </summary>
         public static Slide GetSlideByTitlePlaceholderExact(Presentation pres, string requiredTitle)
         {
-            if (pres == null || string.IsNullOrEmpty(requiredTitle))
+            return GetSlideByTitlePlaceholderMatch(pres, requiredTitle, exact: true);
+        }
+
+        /// <summary>
+        /// タイトル系プレースホルダーの文字に <paramref name="titlePart"/> を含むスライドを返す。
+        /// ズーム図形内のリンク文言など、タイトル枠以外の一致は除外する。
+        /// </summary>
+        public static Slide GetSlideByTitlePlaceholderContains(Presentation pres, string titlePart)
+        {
+            return GetSlideByTitlePlaceholderMatch(pres, titlePart, exact: false);
+        }
+
+        private static Slide GetSlideByTitlePlaceholderMatch(Presentation pres, string titleKey, bool exact)
+        {
+            if (pres == null || string.IsNullOrEmpty(titleKey))
                 return null;
-            string requiredNorm = NormalizeSlideTitleText(requiredTitle);
-            if (string.IsNullOrEmpty(requiredNorm))
+            string keyNorm = NormalizeSlideTitleText(titleKey);
+            if (string.IsNullOrEmpty(keyNorm))
                 return null;
 
             try
@@ -304,7 +318,7 @@ namespace Libraries.Group1
                         try
                         {
                             slide = slides[i];
-                            if (SlideHasTitlePlaceholderExact(slide, requiredNorm))
+                            if (SlideHasTitlePlaceholderMatch(slide, keyNorm, exact))
                             {
                                 Slide result = slide;
                                 slide = null;
@@ -331,7 +345,12 @@ namespace Libraries.Group1
 
         private static bool SlideHasTitlePlaceholderExact(Slide slide, string requiredNorm)
         {
-            if (slide == null) return false;
+            return SlideHasTitlePlaceholderMatch(slide, requiredNorm, exact: true);
+        }
+
+        private static bool SlideHasTitlePlaceholderMatch(Slide slide, string keyNorm, bool exact)
+        {
+            if (slide == null || string.IsNullOrEmpty(keyNorm)) return false;
             PptShapes shapes = null;
             try
             {
@@ -355,8 +374,16 @@ namespace Libraries.Group1
                         }
                         catch { continue; }
 
-                        if (string.Equals(NormalizeSlideTitleText(text), requiredNorm, StringComparison.OrdinalIgnoreCase))
+                        string norm = NormalizeSlideTitleText(text);
+                        if (exact)
+                        {
+                            if (string.Equals(norm, keyNorm, StringComparison.OrdinalIgnoreCase))
+                                return true;
+                        }
+                        else if (norm.IndexOf(keyNorm, StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
                             return true;
+                        }
                     }
                     finally
                     {

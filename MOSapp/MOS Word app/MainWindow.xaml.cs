@@ -52,6 +52,7 @@ namespace MOS_Word_app
         private void ApplyExamineeTabState()
         {
             ApplyIdConfirmTabHeader();
+            ApplyCertiportNameDisplay();
             _viewModel.SelectedTabIndex = MosPracticeClient.ExamineeStore.IsRegistered
                 ? MosPracticeClient.ExamineeStore.PracticeTabIndex
                 : 0;
@@ -76,12 +77,33 @@ namespace MOS_Word_app
             ScoringLogList?.Reload();
             IdConfirmation?.Reload();
             ApplyIdConfirmTabHeader();
+            ApplyCertiportNameDisplay();
             _viewModel.SelectedTabIndex = 0;
         }
 
         private void IdConfirmation_Verified(object sender, EventArgs e)
         {
             ApplyIdConfirmTabHeader();
+            ApplyCertiportNameDisplay();
+        }
+
+        private void IdConfirmation_NameCaptured(object sender, string name)
+        {
+            ApplyCertiportNameDisplay(name);
+        }
+
+        private void ApplyCertiportNameDisplay(string name = null)
+        {
+            if (CertiportNameDisplay == null) return;
+            if (string.IsNullOrWhiteSpace(name) && MosPracticeClient.ExamineeStore.IsRegistered)
+                name = MosPracticeClient.ExamineeStore.Load()?.CertiportDisplayName;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                CertiportNameDisplay.Visibility = Visibility.Collapsed;
+                return;
+            }
+            CertiportNameDisplay.Text = "Certiport: " + name;
+            CertiportNameDisplay.Visibility = Visibility.Visible;
         }
 
         private void VariantPlaceholderButton_Click(object sender, RoutedEventArgs e)
@@ -138,16 +160,16 @@ namespace MOS_Word_app
 
         private Views.UiTestAppBarWindow EnsureAppBarForScoringLog(int groupId, bool isVariantMode, int projectId)
         {
-            bool needRecreate =
-                _appBarWindow == null ||
-                !_appBarWindow.IsLoaded ||
-                _appBarWindow.CurrentGroupId != groupId ||
-                _appBarWindow.IsVariantMode != isVariantMode;
-
-            if (!needRecreate)
+            if (_appBarWindow != null && _appBarWindow.IsLoaded)
+            {
+                _appBarWindow.BindToExamSession(
+                    projectId,
+                    groupId,
+                    isVariantMode,
+                    showScoreButton: true);
                 return _appBarWindow;
+            }
 
-            var oldAppBar = _appBarWindow;
             _appBarWindow = new Views.UiTestAppBarWindow(
                 projectId,
                 groupId,
@@ -156,7 +178,6 @@ namespace MOS_Word_app
                 isVariantMode: isVariantMode,
                 viewModel: _viewModel);
             _appBarWindow.Closed += OnAppBarWindowClosed;
-            try { oldAppBar?.Close(); } catch { /* ignore */ }
             return _appBarWindow;
         }
 
@@ -236,38 +257,64 @@ namespace MOS_Word_app
             if (project == null)
                 return;
 
-            bool needRecreate =
-                _appBarWindow == null ||
-                !_appBarWindow.IsLoaded ||
-                _appBarWindow.CurrentProjectId != project.ProjectId ||
-                _appBarWindow.CurrentGroupId != project.GroupId ||
-                _appBarWindow.IsVariantMode != _viewModel.IsVariantMode;
-
-            if (needRecreate)
+            bool createdNew = false;
+            if (_appBarWindow == null || !_appBarWindow.IsLoaded)
             {
-                var oldAppBar = _appBarWindow;
-                _appBarWindow = new Views.UiTestAppBarWindow(project.ProjectId, project.GroupId, _viewModel.ShowScoreButton, false, _viewModel.IsVariantMode, _viewModel);
+                _appBarWindow = new Views.UiTestAppBarWindow(
+                    project.ProjectId,
+                    project.GroupId,
+                    _viewModel.ShowScoreButton,
+                    false,
+                    _viewModel.IsVariantMode,
+                    _viewModel);
                 _appBarWindow.Closed += OnAppBarWindowClosed;
-                oldAppBar?.Close();
+                createdNew = true;
+                WordLifecycleDiag.Log(
+                    "MainWindow.OnShowAppBarRequested",
+                    $"created P{project.ProjectId} variant={_viewModel.IsVariantMode}");
+            }
+            else
+            {
+                // Excel と同様: 作り直さずセッションだけ差し替える（差し替え Close による誤 Quit を根絶）
+                _appBarWindow.BindToExamSession(
+                    project.ProjectId,
+                    project.GroupId,
+                    _viewModel.IsVariantMode,
+                    showScoreButton: _viewModel.ShowScoreButton);
+                WordLifecycleDiag.Log(
+                    "MainWindow.OnShowAppBarRequested",
+                    $"reused P{project.ProjectId} variant={_viewModel.IsVariantMode}");
             }
 
             if (_appBarWindow != null)
             {
-                _appBarWindow.Show();
+                if (!_appBarWindow.IsVisible)
+                    _appBarWindow.Show();
+                if (!createdNew)
+                    _appBarWindow.ResumeChromeTimers();
                 _appBarWindow.ApplyExamWindowLayout();
             }
         }
 
         private void OnAppBarWindowClosed(object sender, EventArgs e)
         {
-            if (!ReferenceEquals(sender, _appBarWindow))
+            bool isCurrent = ReferenceEquals(sender, _appBarWindow);
+            if (!isCurrent)
                 return;
             _appBarWindow = null;
             if (_isExiting)
                 return;
-            _viewModel?.EnableProjectSelection();
-            this.Show();
-            this.Activate();
+            try
+            {
+                _viewModel?.EnableProjectSelection();
+                this.Show();
+                this.Activate();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[MainWindow] OnAppBarWindowClosed restore Main: " + ex);
+            }
         }
 
         private void OnHideMainWindowRequested(object sender, EventArgs e)
@@ -277,13 +324,14 @@ namespace MOS_Word_app
 
         private void OnShowMainWindowRequested(object sender, EventArgs e)
         {
+            _viewModel?.EnableProjectSelection();
             this.Show();
             this.Activate();
         }
 
         private void OnExamEnded(object sender, EventArgs e)
         {
-            _appBarWindow = null;
+            // AppBar は自身の ExamEnded 購読で Close する。参照クリアは Closed で行う。
         }
 
         private void ProjectResetButton_Click(object sender, RoutedEventArgs e)

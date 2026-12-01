@@ -568,6 +568,15 @@ namespace MOS_Word_app.Views
         {
             System.Diagnostics.Debug.WriteLine($"NavigateToTask called in main window: ProjectId={projectId}, TaskId={taskId}");
             ScoreResultWindow.TryBringOpenToFront();
+
+            var mainVm = (System.Windows.Application.Current?.MainWindow as MOS_Word_app.MainWindow)?.DataContext
+                as MOS_Word_app.MainViewModel;
+            if (mainVm != null && !mainVm.WaitForWordShutdownToCompleteBeforeOpeningProject())
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[AppBarWindow] NavigateToTask blocked by Word shutdown gate");
+                return;
+            }
             
             try
             {
@@ -2047,11 +2056,17 @@ namespace MOS_Word_app.Views
         }
 
         /// <summary>
-        /// 結果画面に戻る前に、開いている Word 文書を保存して閉じる。
+        /// 結果画面に戻る前: 文書を保存クローズし、Word 終了は裏で進める（再オープン時に Wait でガード）。
         /// </summary>
         private void CloseWordDocumentsBeforeReturnToResult()
         {
-            SaveAndCloseAllWordDocuments();
+            try { SaveAndCloseAllWordDocuments(); }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[CloseWordDocumentsBeforeReturnToResult] save/close: " + ex.Message);
+            }
+            WordApplicationManager.BeginShutdownWordForEndExam("ReturnToResult");
         }
 
         /// <summary>

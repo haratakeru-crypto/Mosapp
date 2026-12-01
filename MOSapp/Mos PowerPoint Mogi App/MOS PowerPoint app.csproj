@@ -30,7 +30,7 @@
     <MapFileExtensions>true</MapFileExtensions>
     <ProductName>前田式PowerPoint演習システム</ProductName>
     <PublisherName>Rabbit</PublisherName>
-    <ApplicationRevision>14</ApplicationRevision>
+    <ApplicationRevision>15</ApplicationRevision>
     <ApplicationVersion>1.0.0.%2a</ApplicationVersion>
     <UseApplicationTrust>false</UseApplicationTrust>
     <PublishWizardCompleted>true</PublishWizardCompleted>
@@ -207,8 +207,10 @@
     </Compile>
     <Compile Include="Libraries\PowerPointViewHelper.cs" />
     <Compile Include="Libraries\PowerPointApplicationManager.cs" />
+    <Compile Include="Libraries\PowerPointLifecycleDiag.cs" />
     <Compile Include="Libraries\PracticeScoreClient.cs" />
     <Compile Include="Libraries\ScoreResultStore.cs" />
+    <Compile Include="Views\ScoreReasonWindow.cs" />
     <Compile Include="Libraries\PowerPointVariantExam.cs" />
     <Compile Include="Libraries\PowerPointTaskReviewState.cs" />
     <Compile Include="Libraries\PowerPointTaskReviewStateStore.cs" />

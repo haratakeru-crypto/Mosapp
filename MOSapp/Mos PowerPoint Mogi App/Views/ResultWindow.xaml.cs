@@ -3,12 +3,15 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
 using Newtonsoft.Json;
 using System.IO;
 using System.Threading.Tasks;
 using System.Windows.Threading;
 using System.Windows.Input;
+using Libraries;
 
 namespace MOS_PowerPoint_app.Views
 {
@@ -29,10 +32,14 @@ namespace MOS_PowerPoint_app.Views
         private bool _seatChartSubmitStarted;
         private readonly bool _fromScoringLog;
         private readonly bool _isVariantMode;
+        private bool _exitCleanupDone;
+        private bool _suppressExitCleanup;
         public Action<int, int> OnNavigateToTask { get; set; } // ProjectId, TaskId
-        public Action OnEndRequested { get; set; } // 終了ボタン押下時（PowerPoint終了・メイン画面に戻る）
+        /// <summary>終了時の追加フック（本体の Quit／UI 復帰は PerformExitCleanup）。</summary>
+        public Action OnEndRequested { get; set; }
 
-        public bool ShowDispositionColumns => _isVariantMode;
+        /// <summary>教材・類題とも解答済み／あとで見直す列を出す。点数・優先バッジは類題のみ。</summary>
+        public bool ShowDispositionColumns => true;
 
         private int ResultVariantSetNo =>
             _isVariantMode ? PowerPointVariantScoring.DefaultVariantSetNo : 0;
@@ -71,7 +78,7 @@ namespace MOS_PowerPoint_app.Views
 
         private void ResultWindow_Closing(object sender, CancelEventArgs e)
         {
-            RequestExitCleanup();
+            PerformExitCleanup();
         }
 
         private async void ResultWindow_Loaded(object sender, RoutedEventArgs e)
@@ -302,6 +309,7 @@ namespace MOS_PowerPoint_app.Views
                                     TaskId = task.TaskId,
                                     ResultMark = resultMark,
                                     ResultColor = null, // 後でUIスレッドで設定
+                                    FailReason = ResolveDisplayedFailReason(project.ProjectId, task.TaskId, resultMark),
                                     IsInitiallyWrong = _initialWrongTaskKeys.Contains(GetTaskKey(project.ProjectId, task.TaskId)),
                                     ShowDispositionColumns = ShowDispositionColumns,
                                     IsCompleted = isCompleted,
@@ -342,7 +350,7 @@ namespace MOS_PowerPoint_app.Views
         private void EndButton_Click(object sender, RoutedEventArgs e)
         {
             System.Diagnostics.Debug.WriteLine("[ResultWindow] EndButton_Click called");
-            // 実体の掃除は Closing → RequestExitCleanup（二重実行はそこで抑止）
+            // 実体の掃除は Closing → PerformExitCleanup（二重実行はそこで抑止）
             this.Close();
         }
 
@@ -353,11 +361,118 @@ namespace MOS_PowerPoint_app.Views
             this.Close();
         }
 
-        private void RequestExitCleanup()
+        private static void RestoreProjectSelectionAsMainWindow(MOS_PowerPoint_app.MainWindow mainWindow)
         {
-            var handler = OnEndRequested;
-            OnEndRequested = null; // Closing / ボタン経路の二重実行を防ぐ
-            handler?.Invoke();
+            if (mainWindow == null)
+                return;
+            (mainWindow.DataContext as MOS_PowerPoint_app.MainViewModel)?.EnableProjectSelection();
+            Application.Current.MainWindow = mainWindow;
+            mainWindow.Show();
+            mainWindow.Activate();
+        }
+
+        /// <summary>
+        /// 新規オープン前に結果だけ閉じる（PowerPoint Quit / AppBar Close / CurrentProject クリアはしない）。
+        /// </summary>
+        public void DismissWithoutExitCleanup()
+        {
+            _suppressExitCleanup = true;
+            _exitCleanupDone = true;
+            try { Close(); }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("[ResultWindow] DismissWithoutExitCleanup: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Excel CloseLeftoverExamWindows 相当。AppBar は Quit 抑制付きで Close する。
+        /// </summary>
+        private void CloseLeftoverExamWindowsSuppressQuit()
+        {
+            try
+            {
+                foreach (var appBar in Application.Current.Windows.OfType<UiTestAppBarWindow>().ToList())
+                {
+                    try { appBar.CloseReplacingWithNewAppBar(); }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            "[ResultWindow] Close UiTestAppBar: " + ex.Message);
+                    }
+                }
+
+                foreach (var review in Application.Current.Windows.OfType<ReviewPageWindow>().ToList())
+                {
+                    try { review.Close(); }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            "[ResultWindow] Close Review: " + ex.Message);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[ResultWindow] CloseLeftoverExamWindowsSuppressQuit: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 結果終了時の掃除（一度だけ）。ScoreAll 済みなら追加 Quit せず、Excel/Word 同様に UI だけ戻す。
+        /// </summary>
+        private void PerformExitCleanup()
+        {
+            if (_exitCleanupDone)
+                return;
+            _exitCleanupDone = true;
+
+            if (_suppressExitCleanup)
+            {
+                PowerPointLifecycleDiag.Log("ResultWindow.PerformExitCleanup", "suppressed");
+                return;
+            }
+
+            try
+            {
+                if (PowerPointApplicationManager.CurrentExamPid > 0)
+                    PowerPointApplicationManager.BeginShutdownPowerPointForEndExam("ResultExit");
+                else
+                    PowerPointLifecycleDiag.Log("ResultWindow.PerformExitCleanup", "skip-Quit (no exam pid)");
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("[ResultWindow] ClosePowerPoint on exit: " + ex.Message);
+            }
+
+            try
+            {
+                var handler = OnEndRequested;
+                OnEndRequested = null;
+                handler?.Invoke();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("[ResultWindow] OnEndRequested: " + ex.Message);
+            }
+
+            try
+            {
+                var mainWindow = Application.Current.Windows.OfType<MOS_PowerPoint_app.MainWindow>().FirstOrDefault();
+                if (mainWindow == null)
+                    mainWindow = new MOS_PowerPoint_app.MainWindow();
+
+                if (mainWindow.DataContext is MOS_PowerPoint_app.MainViewModel viewModel)
+                    viewModel.ClearExamSessionForResultExit();
+
+                RestoreProjectSelectionAsMainWindow(mainWindow);
+                CloseLeftoverExamWindowsSuppressQuit();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("[ResultWindow] PerformExitCleanup UI: " + ex.Message);
+            }
         }
 
         private void Header_MouseDown(object sender, MouseButtonEventArgs e)
@@ -413,8 +528,49 @@ namespace MOS_PowerPoint_app.Views
             return filteredProjects;
         }
 
+        private string ResolveDisplayedFailReason(int projectId, int taskId, string resultMark)
+        {
+            if (resultMark != "✖")
+                return "";
+            if (_fromScoringLog)
+                return "";
+            // 詳細理由は教材のみ表示（類題は未整備のため出さない）
+            if (_isVariantMode)
+                return "";
+            string reason = ScoreResultStore.GetFailReason(_groupId, projectId, taskId, ResultVariantSetNo);
+            if (!string.IsNullOrEmpty(reason))
+                return reason;
+            return ScoreResultStore.GetInitialFailReason(_groupId, projectId, taskId, ResultVariantSetNo);
+        }
+
+        private void FailReason_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            e.Handled = true;
+            if (sender is FrameworkElement element
+                && element.DataContext is ResultTaskInfo taskInfo
+                && taskInfo.HasFailReason)
+            {
+                ScoreReasonWindow.Show(this, taskInfo.TaskId, taskInfo.FailReason);
+            }
+        }
+
+        private static bool IsFailReasonClick(RoutedEventArgs e)
+        {
+            DependencyObject current = e.OriginalSource as DependencyObject;
+            while (current != null)
+            {
+                if (current is FrameworkElement element && Equals(element.Tag, "FailReason"))
+                    return true;
+                current = VisualTreeHelper.GetParent(current);
+            }
+            return false;
+        }
+
         private async void TaskRow_MouseDown(object sender, MouseButtonEventArgs e)
         {
+            if (IsFailReasonClick(e))
+                return;
+
             if (sender is FrameworkElement element && element.DataContext is ResultTaskInfo taskInfo)
             {
                 System.Diagnostics.Debug.WriteLine($"[ResultWindow] Task clicked: ProjectId={taskInfo.ProjectId}, TaskId={taskInfo.TaskId}");
@@ -556,7 +712,10 @@ namespace MOS_PowerPoint_app.Views
         private void UpdateTotalScoreDisplay()
         {
             if (TotalScorePanel == null || TotalScoreTextBlock == null)
+            {
+                UpdateDispositionSummaryDisplay();
                 return;
+            }
 
             if (PassingRangeBadge != null)
                 PassingRangeBadge.Visibility = Visibility.Collapsed;
@@ -566,6 +725,7 @@ namespace MOS_PowerPoint_app.Views
                 TotalScorePanel.Visibility = Visibility.Collapsed;
                 if (LostPointsTextBlock != null)
                     LostPointsTextBlock.Visibility = Visibility.Collapsed;
+                UpdateDispositionSummaryDisplay();
                 return;
             }
 
@@ -597,6 +757,7 @@ namespace MOS_PowerPoint_app.Views
             }
 
             UpdateLostPointsDisplay();
+            UpdateDispositionSummaryDisplay();
         }
 
         private void UpdateLostPointsDisplay()
@@ -622,6 +783,76 @@ namespace MOS_PowerPoint_app.Views
 
             LostPointsTextBlock.Text = message;
             LostPointsTextBlock.Visibility = Visibility.Visible;
+        }
+
+        private void UpdateDispositionSummaryDisplay()
+        {
+            PowerPointTaskReviewState.CountDispositions(
+                _allProjectScoringResults,
+                _projectTaskCompletedStates,
+                _projectTaskFlaggedStates,
+                out int completedCount,
+                out int completedWrongCount,
+                out int reviewLaterCount,
+                out int reviewLaterWrongCount);
+
+            if (DispositionSummaryVariantTextBlock != null)
+            {
+                ApplyDispositionSummaryInlines(
+                    DispositionSummaryVariantTextBlock,
+                    completedCount,
+                    completedWrongCount,
+                    reviewLaterCount,
+                    reviewLaterWrongCount,
+                    fontSize: 16,
+                    stackLines: false);
+                DispositionSummaryVariantTextBlock.Visibility =
+                    _isVariantMode ? Visibility.Visible : Visibility.Collapsed;
+            }
+            if (DispositionSummaryTextbookTextBlock != null)
+            {
+                ApplyDispositionSummaryInlines(
+                    DispositionSummaryTextbookTextBlock,
+                    completedCount,
+                    completedWrongCount,
+                    reviewLaterCount,
+                    reviewLaterWrongCount,
+                    fontSize: 18,
+                    stackLines: true);
+                DispositionSummaryTextbookTextBlock.Visibility =
+                    _isVariantMode ? Visibility.Collapsed : Visibility.Visible;
+            }
+        }
+
+        /// <summary>
+        /// 解答済み括弧＝損と同系赤、あとで見直す括弧＝橙。本体はグレー。
+        /// </summary>
+        private static void ApplyDispositionSummaryInlines(
+            TextBlock target,
+            int completedCount,
+            int completedWrongCount,
+            int reviewLaterCount,
+            int reviewLaterWrongCount,
+            double fontSize,
+            bool stackLines)
+        {
+            if (target == null)
+                return;
+
+            var gray = new SolidColorBrush(Color.FromRgb(0x37, 0x41, 0x55));
+            var red = new SolidColorBrush(Color.FromRgb(0xB9, 0x1C, 0x1C));
+            var amber = new SolidColorBrush(Color.FromRgb(0xD9, 0x77, 0x06));
+
+            target.FontSize = fontSize;
+            target.Inlines.Clear();
+            target.Inlines.Add(new Run($"解答済み：{completedCount}問") { Foreground = gray });
+            target.Inlines.Add(new Run($"（うち間違えた問題：{completedWrongCount}問）") { Foreground = red });
+            if (stackLines)
+                target.Inlines.Add(new LineBreak());
+            else
+                target.Inlines.Add(new Run("　") { Foreground = gray });
+            target.Inlines.Add(new Run($"あとで見直す：{reviewLaterCount}問") { Foreground = gray });
+            target.Inlines.Add(new Run($"（うち間違えた問題：{reviewLaterWrongCount}問）") { Foreground = amber });
         }
 
         private string PriorityBadgeFor(int projectId, int taskId)
@@ -767,6 +998,9 @@ namespace MOS_PowerPoint_app.Views
         public int TaskId { get; set; }
         public string ResultMark { get; set; }
         public Brush ResultColor { get; set; }
+        public string FailReason { get; set; }
+        /// <summary>×かつ理由があるとき「詳細」リンクを出す（教材のみ ResolveDisplayedFailReason で埋める）。</summary>
+        public bool HasFailReason => !string.IsNullOrEmpty(FailReason);
         public bool IsInitiallyWrong { get; set; }
         public bool ShowDispositionColumns { get; set; }
         public bool IsCompleted { get; set; }

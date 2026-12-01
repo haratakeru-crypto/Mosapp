@@ -74,6 +74,7 @@ namespace MOS_Word_app
             StartActivateListener();
 
             WordBatchScoring.ClearScoringErrorLog();
+            HookCrashDiagnostics();
 
             _startupSplash = CreateStartupSplash();
             _startupSplash.Show();
@@ -102,10 +103,38 @@ namespace MOS_Word_app
 
         protected override void OnExit(ExitEventArgs e)
         {
+            WordLifecycleDiag.Log("App.OnExit", "code=" + e.ApplicationExitCode);
             CloseStartupSplash();
             StopActivateListener();
             ReleaseSingleInstanceMutex();
             base.OnExit(e);
+        }
+
+        private void HookCrashDiagnostics()
+        {
+            DispatcherUnhandledException += (s, args) =>
+            {
+                WordLifecycleDiag.Log(
+                    "App.DispatcherUnhandledException",
+                    args.Exception?.GetType().Name + ":" + args.Exception?.Message);
+                Debug.WriteLine("[WordLifecycle] DispatcherUnhandledException:\n" + args.Exception);
+            };
+            AppDomain.CurrentDomain.UnhandledException += (s, args) =>
+            {
+                var ex = args.ExceptionObject as Exception;
+                WordLifecycleDiag.Log(
+                    "App.UnhandledException",
+                    "isTerminating=" + args.IsTerminating
+                    + " " + (ex?.GetType().Name ?? "?") + ":" + (ex?.Message ?? args.ExceptionObject));
+                Debug.WriteLine("[WordLifecycle] UnhandledException:\n" + args.ExceptionObject);
+            };
+            TaskScheduler.UnobservedTaskException += (s, args) =>
+            {
+                WordLifecycleDiag.Log(
+                    "App.UnobservedTaskException",
+                    args.Exception?.GetType().Name + ":" + args.Exception?.Message);
+                Debug.WriteLine("[WordLifecycle] UnobservedTaskException:\n" + args.Exception);
+            };
         }
 
         private static void DoEvents(Dispatcher dispatcher)

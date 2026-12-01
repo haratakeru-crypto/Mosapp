@@ -12,6 +12,7 @@ namespace MOS_Word_app.Views
 {
     /// <summary>
     /// Word はすぐ見せる。アドインが記録を始めるまで、Word のウィンドウを無効にし前面に案内を出す。
+    /// 一括採点中はダイアログなしで入力だけ遮断し、明示的な EndBatch まで解除しない。
     /// </summary>
     public static class WordStartupInputGate
     {
@@ -24,6 +25,7 @@ namespace MOS_Word_app.Views
         static Window _dialog;
         static Stopwatch _waiting;
         static bool _active;
+        static bool _batchMode;
 
         delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -62,9 +64,35 @@ namespace MOS_Word_app.Views
                 return;
 
             _active = true;
+            _batchMode = false;
             _waiting = Stopwatch.StartNew();
             _dialog = CreateDialog();
             _dialog.Show();
+            DisableWordWindows();
+
+            _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(PollMs) };
+            _timer.Tick += OnTick;
+            _timer.Start();
+        }
+
+        /// <summary>
+        /// 一括採点用。ダイアログなし・心拍/タイムアウトでは解除せず、EndBatch まで入力を遮断する。
+        /// </summary>
+        public static void BeginBatch()
+        {
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher == null)
+                return;
+            if (!dispatcher.CheckAccess())
+            {
+                dispatcher.Invoke(new Action(BeginBatch));
+                return;
+            }
+
+            Finish(_active);
+            _active = true;
+            _batchMode = true;
+            _waiting = null;
             DisableWordWindows();
 
             _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(PollMs) };
@@ -84,6 +112,12 @@ namespace MOS_Word_app.Views
             Finish(_active);
         }
 
+        /// <summary>一括採点用の明示解除。End と同じく入力を復旧する。</summary>
+        public static void EndBatch()
+        {
+            End();
+        }
+
         /// <summary>
         /// ゲート外からも呼べる保険。無効のまま残った Word トップレベルを有効に戻す。
         /// </summary>
@@ -92,11 +126,14 @@ namespace MOS_Word_app.Views
             var dispatcher = Application.Current?.Dispatcher;
             if (dispatcher != null && !dispatcher.CheckAccess())
             {
-                dispatcher.BeginInvoke(new Action(EnsureWordInputEnabled));
+                try { dispatcher.Invoke(new Action(EnsureWordInputEnabled)); } catch { }
                 return;
             }
 
-            RestoreWordInput(releaseTrackedOnly: false);
+            if (_active)
+                Finish(true);
+            else
+                RestoreWordInput(releaseTrackedOnly: false);
         }
 
         /// <summary>起動待ちのあいだに新しく出た Word ウィンドウも無効にする。</summary>
@@ -123,6 +160,7 @@ namespace MOS_Word_app.Views
         static void Finish(bool wasActive)
         {
             _active = false;
+            _batchMode = false;
             if (_timer != null)
             {
                 _timer.Stop();
@@ -149,6 +187,9 @@ namespace MOS_Word_app.Views
                 return;
 
             DisableWordWindows();
+            if (_batchMode)
+                return;
+
             bool timedOut = _waiting != null && _waiting.ElapsedMilliseconds >= TimeoutMs;
             if (timedOut || LogReader.IsVstoHeartbeatFresh(HeartbeatMaxAgeSeconds))
                 End();

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
+using Libraries;
 using Microsoft.Office.Core;
 using Microsoft.Office.Interop.PowerPoint;
 using PptShape = Microsoft.Office.Interop.PowerPoint.Shape;
@@ -21,6 +22,12 @@ namespace Libraries.Group1
         private const string P10_6LayoutName = "タイトル付きの図と表";
         private const string P10_8ExpectedFooterText = "四季を楽しむ";
 
+        private static bool Miss(string reason)
+        {
+            PowerPointScoreExplanation.Note(reason);
+            return false;
+        }
+
         /// <summary>P10-1: スライドマスターテーマ「木版活字」（旧10-5）。</summary>
         public bool CheckTask_1_10_01()
         {
@@ -28,31 +35,37 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Slide slide = null;
                 try
                 {
                     slide = PowerPointCheckerCommon.GetSlideByNumber(pres, 1);
-                    if (slide == null) return false;
+                    if (slide == null) return Miss("スライド1が見つかりません。");
                     Slides slides = null;
                     try
                     {
                         slides = pres.Slides;
-                        if (slides == null) return false;
+                        if (slides == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                         SlideRange range = null;
                         try
                         {
                             range = slides.Range(new object[] { slide.SlideIndex });
-                            if (range == null) return false;
+                            if (range == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                             Design design = null;
                             try
                             {
                                 design = range.Design;
-                                if (design == null) return false;
+                                if (design == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                                 string name;
                                 try { name = design.Name ?? ""; }
-                                catch { return false; }
-                                return name.IndexOf(P10_1ExpectedThemeName, StringComparison.OrdinalIgnoreCase) >= 0;
+                                catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
+                                if (name.IndexOf(P10_1ExpectedThemeName, StringComparison.OrdinalIgnoreCase) >= 0)
+                                    return true;
+
+                                string shown = (name ?? "").Trim();
+                                if (string.IsNullOrWhiteSpace(shown))
+                                    return Miss("テーマが「木版活字」になっていません。");
+                                return Miss("テーマが「" + shown + "」となっています。");
                             }
                             finally
                             {
@@ -74,7 +87,7 @@ namespace Libraries.Group1
                     if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally
             {
                 if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } }
@@ -88,10 +101,12 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
-                return SlidesInRangeHaveVisibleSlideNumber(pres, P10_2FirstSlideNumber, P10_2LastSlideNumber);
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
+                if (SlidesInRangeHaveVisibleSlideNumber(pres, P10_2FirstSlideNumber, P10_2LastSlideNumber))
+                    return true;
+                return Miss("スライド番号が挿入されていません。");
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally
             {
                 if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } }
@@ -159,21 +174,23 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Master master = null;
                 try
                 {
                     master = pres.SlideMaster;
-                    if (master == null) return false;
+                    if (master == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                     CustomLayouts layouts = null;
                     try
                     {
                         layouts = master.CustomLayouts;
-                        if (layouts == null) return false;
+                        if (layouts == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                         int count;
                         try { count = layouts.Count; }
-                        catch { return false; }
+                        catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
 
+                        bool foundTitleLayout = false;
+                        bool titleNumberHidden = false;
                         for (int i = 1; i <= count; i++)
                         {
                             CustomLayout cl = null;
@@ -186,15 +203,29 @@ namespace Libraries.Group1
                                 catch { continue; }
                                 if (!IsTitleSlideLayoutName(name))
                                     continue;
-                                if (!IsSlideNumberHiddenOnTitleLayout(cl))
-                                    return false;
-                                return SlidesInRangeHaveVisibleSlideNumber(pres, P10_2FirstSlideNumber, P10_2LastSlideNumber);
+
+                                foundTitleLayout = true;
+                                titleNumberHidden = IsSlideNumberHiddenOnTitleLayout(cl);
+                                break;
                             }
                             finally
                             {
                                 if (cl != null) { try { Marshal.ReleaseComObject(cl); } catch { } }
                             }
                         }
+
+                        bool bodyNumbersOk = SlidesInRangeHaveVisibleSlideNumber(pres, P10_2FirstSlideNumber, P10_2LastSlideNumber);
+
+                        if (!foundTitleLayout)
+                            return Miss("［タイトルスライド］レイアウトが見つかりません。");
+
+                        if (titleNumberHidden && bodyNumbersOk)
+                            return true;
+
+                        if (!titleNumberHidden)
+                            PowerPointScoreExplanation.Note("［タイトルスライド］レイアウトのスライド番号が非表示になっていません。");
+                        if (!bodyNumbersOk)
+                            PowerPointScoreExplanation.Note("スライド2〜7にスライド番号が表示されていません。");
                         return false;
                     }
                     finally
@@ -207,7 +238,7 @@ namespace Libraries.Group1
                     if (master != null) { try { Marshal.ReleaseComObject(master); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally
             {
                 if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } }
@@ -346,20 +377,20 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Master master = null;
                 try
                 {
                     master = pres.SlideMaster;
-                    if (master == null) return false;
+                    if (master == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                     CustomLayouts layouts = null;
                     try
                     {
                         layouts = master.CustomLayouts;
-                        if (layouts == null) return false;
+                        if (layouts == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                         int count;
                         try { count = layouts.Count; }
-                        catch { return false; }
+                        catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
 
                         for (int i = 1; i <= count; i++)
                         {
@@ -375,16 +406,18 @@ namespace Libraries.Group1
                                     continue;
                                 try
                                 {
-                                    return cl.DisplayMasterShapes == MsoTriState.msoFalse;
+                                    if (cl.DisplayMasterShapes == MsoTriState.msoFalse)
+                                        return true;
+                                    return Miss("［２つのコンテンツ］レイアウトの背景のデザインが非表示になっていません。");
                                 }
-                                catch { return false; }
+                                catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
                             }
                             finally
                             {
                                 if (cl != null) { try { Marshal.ReleaseComObject(cl); } catch { } }
                             }
                         }
-                        return false;
+                        return Miss("［２つのコンテンツ］レイアウトが見つかりません。");
                     }
                     finally
                     {
@@ -396,7 +429,7 @@ namespace Libraries.Group1
                     if (master != null) { try { Marshal.ReleaseComObject(master); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally
             {
                 if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } }
@@ -410,20 +443,22 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Master master = null;
                 try
                 {
                     master = pres.SlideMaster;
-                    if (master == null) return false;
-                    return !SlideMasterHasVisibleFooterPlaceholder(master);
+                    if (master == null) return Miss(PowerPointScoreExplanation.UnavailableText);
+                    if (!SlideMasterHasVisibleFooterPlaceholder(master))
+                        return true;
+                    return Miss("［フッター］のプレースホルダーが削除されていません。");
                 }
                 finally
                 {
                     if (master != null) { try { Marshal.ReleaseComObject(master); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally
             {
                 if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } }
@@ -496,20 +531,20 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Master master = null;
                 try
                 {
                     master = pres.SlideMaster;
-                    if (master == null) return false;
+                    if (master == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                     CustomLayouts layouts = null;
                     try
                     {
                         layouts = master.CustomLayouts;
-                        if (layouts == null) return false;
+                        if (layouts == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                         int count;
                         try { count = layouts.Count; }
-                        catch { return false; }
+                        catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
 
                         for (int i = 1; i <= count; i++)
                         {
@@ -523,14 +558,28 @@ namespace Libraries.Group1
                                 catch { continue; }
                                 if (name.IndexOf(P10_6LayoutName, StringComparison.OrdinalIgnoreCase) < 0)
                                     continue;
-                                return LayoutHasPictureLeftOfTablePlaceholders(cl);
+
+                                bool hasPicture;
+                                bool hasTable;
+                                bool pictureLeftOfTable;
+                                EvaluatePictureTablePlacement(cl, out hasPicture, out hasTable, out pictureLeftOfTable);
+                                if (hasPicture && hasTable && pictureLeftOfTable)
+                                    return true;
+
+                                if (!hasPicture)
+                                    PowerPointScoreExplanation.Note("図のプレースホルダーがありません。");
+                                if (!hasTable)
+                                    PowerPointScoreExplanation.Note("表のプレースホルダーがありません。");
+                                if (hasPicture && hasTable && !pictureLeftOfTable)
+                                    PowerPointScoreExplanation.Note("図のプレースホルダーが左、表のプレースホルダーが右になっていません。");
+                                return false;
                             }
                             finally
                             {
                                 if (cl != null) { try { Marshal.ReleaseComObject(cl); } catch { } }
                             }
                         }
-                        return false;
+                        return Miss("レイアウト「タイトル付きの図と表」が見つかりません。");
                     }
                     finally
                     {
@@ -542,7 +591,7 @@ namespace Libraries.Group1
                     if (master != null) { try { Marshal.ReleaseComObject(master); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally
             {
                 if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } }
@@ -552,17 +601,34 @@ namespace Libraries.Group1
         /// <summary>図プレースホルダーが左・表プレースホルダーが右にあること（誤差 0.5pt）。</summary>
         private static bool LayoutHasPictureLeftOfTablePlaceholders(CustomLayout layout)
         {
-            if (layout == null) return false;
+            bool hasPicture;
+            bool hasTable;
+            bool pictureLeftOfTable;
+            EvaluatePictureTablePlacement(layout, out hasPicture, out hasTable, out pictureLeftOfTable);
+            return hasPicture && hasTable && pictureLeftOfTable;
+        }
+
+        private static void EvaluatePictureTablePlacement(
+            CustomLayout layout,
+            out bool hasPicture,
+            out bool hasTable,
+            out bool pictureLeftOfTable)
+        {
+            hasPicture = false;
+            hasTable = false;
+            pictureLeftOfTable = false;
+            if (layout == null) return;
+
             PptShapes shapes = null;
             try
             {
                 shapes = layout.Shapes;
-                if (shapes == null) return false;
+                if (shapes == null) return;
                 var pictureLefts = new List<float>();
                 var tableLefts = new List<float>();
                 int count;
                 try { count = shapes.Count; }
-                catch { return false; }
+                catch { return; }
 
                 for (int i = 1; i <= count; i++)
                 {
@@ -603,13 +669,15 @@ namespace Libraries.Group1
                     }
                 }
 
-                if (pictureLefts.Count == 0 || tableLefts.Count == 0)
-                    return false;
+                hasPicture = pictureLefts.Count > 0;
+                hasTable = tableLefts.Count > 0;
+                if (!hasPicture || !hasTable)
+                    return;
                 float minPictureLeft = pictureLefts.Min();
                 float maxTableLeft = tableLefts.Max();
-                return minPictureLeft + 0.5f < maxTableLeft;
+                pictureLeftOfTable = minPictureLeft + 0.5f < maxTableLeft;
             }
-            catch { return false; }
+            catch { }
             finally
             {
                 if (shapes != null) { try { Marshal.ReleaseComObject(shapes); } catch { } }
@@ -623,20 +691,22 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Master handoutMaster = null;
                 try
                 {
                     handoutMaster = pres.HandoutMaster;
-                    if (handoutMaster == null) return false;
-                    return !HandoutMasterHasVisibleDatePlaceholder(handoutMaster);
+                    if (handoutMaster == null) return Miss(PowerPointScoreExplanation.UnavailableText);
+                    if (!HandoutMasterHasVisibleDatePlaceholder(handoutMaster))
+                        return true;
+                    return Miss("配布資料マスターの日付が削除されていません。");
                 }
                 finally
                 {
                     if (handoutMaster != null) { try { Marshal.ReleaseComObject(handoutMaster); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally
             {
                 if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } }
@@ -710,21 +780,27 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Master handoutMaster = null;
                 try
                 {
                     handoutMaster = pres.HandoutMaster;
-                    if (handoutMaster == null) return false;
+                    if (handoutMaster == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                     HeadersFooters hf = null;
                     try
                     {
                         hf = handoutMaster.HeadersFooters;
-                        if (hf == null) return false;
+                        if (hf == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                         string footer;
                         try { footer = hf.Footer.Text ?? ""; }
-                        catch { return false; }
-                        return footer.IndexOf(P10_8ExpectedFooterText, StringComparison.OrdinalIgnoreCase) >= 0;
+                        catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
+                        if (footer.IndexOf(P10_8ExpectedFooterText, StringComparison.OrdinalIgnoreCase) >= 0)
+                            return true;
+
+                        string shown = (footer ?? "").Trim();
+                        if (string.IsNullOrWhiteSpace(shown))
+                            return Miss("配布資料マスターのフッターが「四季を楽しむ」になっていません。");
+                        return Miss("フッターが「" + shown + "」となっています。");
                     }
                     finally
                     {
@@ -736,7 +812,7 @@ namespace Libraries.Group1
                     if (handoutMaster != null) { try { Marshal.ReleaseComObject(handoutMaster); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally
             {
                 if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } }

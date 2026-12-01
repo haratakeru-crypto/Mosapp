@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Libraries;
 using Microsoft.Office.Interop.PowerPoint;
@@ -10,6 +11,18 @@ namespace Libraries.Group1
 {
     public class PowerPointChecker1_2
     {
+        private const int PpEffectSplitHorizontalOut = 3585;
+        private const int PpEffectSplitHorizontalIn = 3586;
+        private const int PpEffectSplitVerticalOut = 3587;
+        private const int PpEffectSplitVerticalIn = 3588;
+        private const int PpEffectSwitchRight = 3903;
+
+        private static bool Miss(string reason)
+        {
+            PowerPointScoreExplanation.Note(reason);
+            return false;
+        }
+
         /// <summary>
         /// P2-1: 画面切り替え「スプリット」＋「ワイプアウト（横）」(ppEffectSplitHorizontalOut=3585)。
         /// 問題文は全スライドだが、P2-3 で 3〜5 が上書きされるため採点は 1,2,6 のみ（6枚構成時）。
@@ -19,20 +32,25 @@ namespace Libraries.Group1
         {
             if (PPLogReader.HasTask2_1SplitHorizontalOutExecuted())
                 return true;
-            const int ppEffectSplitHorizontalOut = 3585;
             Presentation pres = null;
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Slides slides = null;
                 try
                 {
                     slides = pres.Slides;
-                    if (slides == null) return false;
+                    if (slides == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                     int count = slides.Count;
-                    if (count < 2) return false;
+                    if (count < 2)
+                    {
+                        return Miss("すべてのスライドに「スプリット」（ワイプアウト（横））が設定されていません。");
+                    }
                     int[] indicesToCheck = count >= 6 ? new[] { 1, 2, 6 } : new[] { 1, 2 };
+                    bool anyWrong = false;
+                    bool anyNonSplit = false;
+                    bool anySplitWrongOption = false;
                     foreach (int i in indicesToCheck)
                     {
                         Slide slide = null;
@@ -42,23 +60,34 @@ namespace Libraries.Group1
                             try
                             {
                                 int effectVal = (int)slide.SlideShowTransition.EntryEffect;
-                                if (effectVal != ppEffectSplitHorizontalOut) return false;
+                                if (effectVal == PpEffectSplitHorizontalOut)
+                                    continue;
+                                anyWrong = true;
+                                if (IsP2SplitFamilyEffect(effectVal))
+                                    anySplitWrongOption = true;
+                                else
+                                    anyNonSplit = true;
                             }
-                            catch { return false; }
+                            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
                         }
                         finally
                         {
                             if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                         }
                     }
-                    return true;
+                    if (!anyWrong)
+                        return true;
+                    // スプリットは選んでいるがオプション違いのみ → ワイプアウト（横）不足を明示
+                    if (anySplitWrongOption && !anyNonSplit)
+                        return Miss("効果のオプションが「ワイプアウト（横）」になっていません。");
+                    return Miss("すべてのスライドに「スプリット」（ワイプアウト（横））が設定されていません。");
                 }
                 finally
                 {
                     if (slides != null) { try { Marshal.ReleaseComObject(slides); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
@@ -75,13 +104,19 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Slides slides = null;
                 try
                 {
                     slides = pres.Slides;
-                    if (slides == null) return false;
+                    if (slides == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                     int count = slides.Count;
+                    if (count <= 0)
+                        return Miss("すべてのスライドの画面切り替えの継続時間が「3」秒になっていません。");
+
+                    float? uniformWrongDuration = null;
+                    bool mixedWrongDurations = false;
+                    bool anyWrong = false;
                     for (int i = 1; i <= count; i++)
                     {
                         Slide slide = null;
@@ -95,23 +130,44 @@ namespace Libraries.Group1
                                 bool ok = isSlide345
                                     ? IsTransitionDurationThreeSeconds(dur) || IsTransitionDurationSwitchDefault(dur)
                                     : IsTransitionDurationThreeSeconds(dur);
-                                if (!ok) return false;
+                                if (ok)
+                                    continue;
+
+                                anyWrong = true;
+                                if (!uniformWrongDuration.HasValue)
+                                {
+                                    uniformWrongDuration = dur;
+                                }
+                                else if (Math.Abs(uniformWrongDuration.Value - dur) > 0.05f)
+                                {
+                                    mixedWrongDurations = true;
+                                }
                             }
-                            catch { return false; }
+                            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
                         }
                         finally
                         {
                             if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                         }
                     }
-                    return true;
+
+                    if (!anyWrong)
+                        return true;
+
+                    // すべてに適用で同じ秒数（例: 2秒）になっている場合は実値を出す
+                    if (!mixedWrongDurations && uniformWrongDuration.HasValue)
+                    {
+                        return Miss(
+                            $"すべてのスライドの画面切り替えの継続時間が「{FormatSeconds(uniformWrongDuration.Value)}」秒になっています。");
+                    }
+                    return Miss("すべてのスライドの画面切り替えの継続時間が「3」秒になっていません。");
                 }
                 finally
                 {
                     if (slides != null) { try { Marshal.ReleaseComObject(slides); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
@@ -127,29 +183,42 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
+                var missingSlides = new List<int>();
                 for (int slideNum = 3; slideNum <= 5; slideNum++)
                 {
                     Slide slide = null;
                     try
                     {
                         slide = PowerPointCheckerCommon.GetSlideByNumber(pres, slideNum);
-                        if (slide == null) return false;
+                        if (slide == null)
+                            return Miss("スライド3〜5が見つかりません。");
                         try
                         {
                             int effectVal = (int)slide.SlideShowTransition.EntryEffect;
-                            if (!IsP2SwitchTransition(effectVal)) return false;
+                            if (!IsP2SwitchTransition(effectVal))
+                                missingSlides.Add(slideNum);
                         }
-                        catch { return false; }
+                        catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
                     }
                     finally
                     {
                         if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                     }
                 }
-                return true;
+
+                if (missingSlides.Count == 0)
+                    return true;
+
+                // 3枚とも未設定は範囲表示、1〜2枚だけなら対象スライドを明示
+                if (missingSlides.Count >= 3)
+                    return Miss("スライド3〜5に「切り替え」が設定されていません。");
+
+                foreach (int slideNum in missingSlides)
+                    PowerPointScoreExplanation.Note($"スライド{slideNum}に「切り替え」が設定されていません。");
+                return false;
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
@@ -163,30 +232,35 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
 
                 Slides slides = null;
                 try
                 {
                     slides = pres.Slides;
-                    if (slides == null) return false;
+                    if (slides == null) return Miss(PowerPointScoreExplanation.UnavailableText);
 
                     int count = slides.Count;
-                    if (count <= 0) return false;
+                    if (count <= 0)
+                        return Miss("すべてのスライドが5秒後に自動で次へ進む設定になっていません。");
 
+                    bool anyOff = false;
+                    bool anyWrongTime = false;
+                    float? uniformWrongTime = null;
+                    bool mixedWrongTimes = false;
                     for (int i = 1; i <= count; i++)
                     {
                         Slide slide = null;
                         try
                         {
                             slide = slides[i];
-                            if (slide == null) return false;
+                            if (slide == null) return Miss(PowerPointScoreExplanation.UnavailableText);
 
                             SlideShowTransition transition = null;
                             try
                             {
                                 transition = slide.SlideShowTransition;
-                                if (transition == null) return false;
+                                if (transition == null) return Miss(PowerPointScoreExplanation.UnavailableText);
 
                                 bool advanceOnTime;
                                 float advanceTime;
@@ -197,13 +271,27 @@ namespace Libraries.Group1
                                 }
                                 catch
                                 {
-                                    return false;
+                                    return Miss(PowerPointScoreExplanation.UnavailableText);
                                 }
 
-                                if (!advanceOnTime) return false;
+                                if (!advanceOnTime)
+                                {
+                                    anyOff = true;
+                                    continue;
+                                }
 
-                                // UI 入力誤差や保存差を考慮して 5.0 秒 ±0.1 を許容
-                                if (advanceTime < 4.9f || advanceTime > 5.1f) return false;
+                                if (advanceTime < 4.9f || advanceTime > 5.1f)
+                                {
+                                    anyWrongTime = true;
+                                    if (!uniformWrongTime.HasValue)
+                                    {
+                                        uniformWrongTime = advanceTime;
+                                    }
+                                    else if (Math.Abs(uniformWrongTime.Value - advanceTime) > 0.05f)
+                                    {
+                                        mixedWrongTimes = true;
+                                    }
+                                }
                             }
                             finally
                             {
@@ -216,7 +304,27 @@ namespace Libraries.Group1
                         }
                     }
 
-                    return true;
+                    if (!anyOff && !anyWrongTime)
+                        return true;
+
+                    if (anyOff)
+                        PowerPointScoreExplanation.Note("すべてのスライドの画面切り替えが自動になっていません。");
+
+                    if (anyWrongTime)
+                    {
+                        if (!mixedWrongTimes && uniformWrongTime.HasValue)
+                        {
+                            PowerPointScoreExplanation.Note(
+                                $"すべてのスライドの自動切り替えが「{FormatSeconds(uniformWrongTime.Value)}」秒になっています。");
+                        }
+                        else
+                        {
+                            PowerPointScoreExplanation.Note(
+                                "すべてのスライドの自動切り替えが「5」秒になっていません。");
+                        }
+                    }
+
+                    return false;
                 }
                 finally
                 {
@@ -225,7 +333,7 @@ namespace Libraries.Group1
             }
             catch
             {
-                return false;
+                return Miss(PowerPointScoreExplanation.UnavailableText);
             }
             finally
             {
@@ -243,27 +351,29 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Slide slide = null;
                 try
                 {
                     slide = PowerPointCheckerCommon.GetSlideByNumber(pres, 6);
-                    if (slide == null) return false;
+                    if (slide == null)
+                        return Miss("スライド6が見つかりません。");
                     PptShape modelShape = null;
                     try
                     {
                         modelShape = FindP2Blackboard3DModel(slide);
-                        if (modelShape == null) return false;
+                        if (modelShape == null)
+                            return Miss("スライド6の黒板の3Dモデルが見つかりません。");
                         TimeLine timeline = null;
                         try
                         {
                             timeline = slide.TimeLine;
-                            if (timeline == null) return false;
+                            if (timeline == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                             Sequence seq = null;
                             try
                             {
                                 seq = timeline.MainSequence;
-                                if (seq == null) return false;
+                                if (seq == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                                 int modelId = modelShape.Id;
                                 int count = seq.Count;
                                 for (int i = 1; i <= count; i++)
@@ -280,7 +390,8 @@ namespace Libraries.Group1
                                             {
                                                 try
                                                 {
-                                                    if (effShape.Id == modelId && IsP2JumpTurnAnimation(eff))
+                                                    if (effShape.Id != modelId) continue;
+                                                    if (IsP2JumpTurnAnimation(eff))
                                                         return true;
                                                 }
                                                 finally { try { Marshal.ReleaseComObject(effShape); } catch { } }
@@ -293,7 +404,8 @@ namespace Libraries.Group1
                                         if (eff != null) { try { Marshal.ReleaseComObject(eff); } catch { } }
                                     }
                                 }
-                                return false;
+                                // 3Dモデルは DisplayName が図形名になるため、実値は出さない
+                                return Miss("黒板のアニメーションが「ジャンプしてターン」になっていません。");
                             }
                             finally
                             {
@@ -315,7 +427,7 @@ namespace Libraries.Group1
                     if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
@@ -329,29 +441,38 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Slide slide = null;
                 try
                 {
                     slide = PowerPointCheckerCommon.GetSlideByNumber(pres, 2);
-                    if (slide == null) return false;
+                    if (slide == null)
+                        return Miss("スライド2が見つかりません。");
                     PptShapes shapes = null;
                     try
                     {
                         shapes = slide.Shapes;
-                        if (shapes == null) return false;
+                        if (shapes == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                         TimeLine timeline = null;
                         try
                         {
                             timeline = slide.TimeLine;
-                            if (timeline == null) return false;
+                            if (timeline == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                             Sequence seq = null;
                             try
                             {
                                 seq = timeline.MainSequence;
-                                if (seq == null) return false;
+                                if (seq == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                                 int matched = 0;
+                                int pictureCount = 0;
+                                bool anyDirectionFail = false;
+                                bool anyDurationFail = false;
+                                float? uniformWrongDuration = null;
+                                bool mixedWrongDurations = false;
                                 int sc = shapes.Count;
+                                const int msoAnimEffectFly = 2;
+                                const int msoAnimDirectionUpLeft = 6;
+                                const int msoAnimDirectionTopLeft = 12;
                                 for (int i = 1; i <= sc; i++)
                                 {
                                     PptShape sh = null;
@@ -359,15 +480,100 @@ namespace Libraries.Group1
                                     {
                                         sh = shapes[i];
                                         if (!PowerPointCheckerCommon.IsPictureShape(sh)) continue;
-                                        if (ShapeHasP2FlyFromTopLeftAnimation(seq, sh.Id))
-                                            matched++;
+                                        pictureCount++;
+                                        Effect picEff = FindFirstEffectForShape(seq, sh.Id);
+                                        if (picEff == null)
+                                        {
+                                            // 予備: 未設定は方向・秒数の両方不足として扱う
+                                            anyDirectionFail = true;
+                                            anyDurationFail = true;
+                                            continue;
+                                        }
+
+                                        try
+                                        {
+                                            if (IsP2FlyFromTopLeftAnimation(picEff))
+                                            {
+                                                matched++;
+                                                continue;
+                                            }
+
+                                            bool isFly = false;
+                                            try { isFly = (int)picEff.EffectType == msoAnimEffectFly; } catch { }
+
+                                            bool isTopLeft = false;
+                                            if (isFly)
+                                            {
+                                                try
+                                                {
+                                                    int dirVal = (int)picEff.EffectParameters.Direction;
+                                                    isTopLeft = dirVal == msoAnimDirectionUpLeft
+                                                        || dirVal == msoAnimDirectionTopLeft;
+                                                }
+                                                catch { }
+                                            }
+                                            if (!isTopLeft)
+                                                anyDirectionFail = true;
+
+                                            float? dur = null;
+                                            try { dur = (float)picEff.Timing.Duration; } catch { }
+                                            bool durationOk = dur.HasValue && IsP2FlyAnimationDuration(dur.Value);
+                                            if (!durationOk)
+                                            {
+                                                anyDurationFail = true;
+                                                if (dur.HasValue)
+                                                {
+                                                    if (!uniformWrongDuration.HasValue)
+                                                        uniformWrongDuration = dur;
+                                                    else if (Math.Abs(uniformWrongDuration.Value - dur.Value) > 0.05f)
+                                                        mixedWrongDurations = true;
+                                                }
+                                            }
+                                        }
+                                        finally
+                                        {
+                                            try { Marshal.ReleaseComObject(picEff); } catch { }
+                                        }
                                     }
                                     finally
                                     {
                                         if (sh != null) { try { Marshal.ReleaseComObject(sh); } catch { } }
                                     }
                                 }
-                                return matched >= 2;
+
+                                if (matched >= 2)
+                                    return true;
+
+                                if (pictureCount < 2)
+                                    return Miss("スライド2に対象の画像が2つ見つかりません。");
+
+                                if (matched == 1)
+                                    PowerPointScoreExplanation.Note("スライド2の画像のうち、条件を満たすものが1つだけです。");
+
+                                // 方向と秒数を分けて理由を出す（DisplayName は使わない）
+                                if (anyDirectionFail)
+                                    PowerPointScoreExplanation.Note("スライド2の画像が「左上から」になっていません。");
+
+                                if (anyDurationFail)
+                                {
+                                    if (!mixedWrongDurations && uniformWrongDuration.HasValue)
+                                    {
+                                        PowerPointScoreExplanation.Note(
+                                            $"スライド2の画像の継続時間が「{FormatSeconds(uniformWrongDuration.Value)}」秒になっています。");
+                                    }
+                                    else
+                                    {
+                                        PowerPointScoreExplanation.Note(
+                                            "スライド2の画像の継続時間が「0.55」秒になっていません。");
+                                    }
+                                }
+
+                                if (matched != 1 && !anyDirectionFail && !anyDurationFail)
+                                {
+                                    // 分解できない場合の予備
+                                    return Miss("スライド2の画像が左上から0.55秒で登場する設定になっていません。");
+                                }
+                                return false;
                             }
                             finally
                             {
@@ -389,7 +595,7 @@ namespace Libraries.Group1
                     if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
@@ -402,22 +608,27 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Slide slide = null;
                 try
                 {
                     slide = PowerPointCheckerCommon.GetSlideByNumber(pres, 6);
-                    if (slide == null) return false;
+                    if (slide == null)
+                        return Miss("スライド6が見つかりません。");
                     TimeLine timeline = null;
                     try
                     {
                         timeline = slide.TimeLine;
-                        if (timeline == null) return false;
+                        if (timeline == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                         Sequence seq = null;
                         try
                         {
                             seq = timeline.MainSequence;
-                            if (seq == null) return false;
+                            if (seq == null) return Miss(PowerPointScoreExplanation.UnavailableText);
+
+                            bool foundPlusOnBullets = false;
+                            bool foundPlusAllAtOnce = false; // 合格用: プラスかつすべて同時
+                            bool foundAllAtOnceOnBullets = false; // 理由用: 効果種別を問わずすべて同時
                             int count = seq.Count;
                             for (int i = 1; i <= count; i++)
                             {
@@ -425,14 +636,23 @@ namespace Libraries.Group1
                                 try
                                 {
                                     eff = seq[i];
-                                    if (eff == null || !IsP2PlusAnimation(eff)) continue;
+                                    if (eff == null) continue;
                                     PptShape es = null;
                                     try
                                     {
                                         es = eff.Shape;
                                         if (es == null || !ShapeHasBulletParagraph(es)) continue;
-                                        if (IsP2PlusAllAtOnceEffect(eff))
-                                            return true;
+
+                                        bool allAtOnce = IsP2PlusAllAtOnceEffect(eff);
+                                        if (allAtOnce)
+                                            foundAllAtOnceOnBullets = true;
+
+                                        if (IsP2PlusAnimation(eff))
+                                        {
+                                            foundPlusOnBullets = true;
+                                            if (allAtOnce)
+                                                foundPlusAllAtOnce = true;
+                                        }
                                     }
                                     finally
                                     {
@@ -444,6 +664,15 @@ namespace Libraries.Group1
                                     if (eff != null) { try { Marshal.ReleaseComObject(eff); } catch { } }
                                 }
                             }
+
+                            if (foundPlusAllAtOnce)
+                                return true;
+
+                            // プラス／すべて同時を独立に表示（DisplayName は使わない）
+                            if (!foundPlusOnBullets)
+                                PowerPointScoreExplanation.Note("箇条書きのアニメーションが「プラス」になっていません。");
+                            if (!foundAllAtOnceOnBullets)
+                                PowerPointScoreExplanation.Note("箇条書きの効果のオプションが「すべて同時」になっていません。");
                             return false;
                         }
                         finally
@@ -461,7 +690,7 @@ namespace Libraries.Group1
                     if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
         }
 
@@ -474,32 +703,48 @@ namespace Libraries.Group1
             try
             {
                 pres = PowerPointCheckerCommon.GetActivePresentation();
-                if (pres == null) return false;
+                if (pres == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                 Slide slide = null;
                 try
                 {
                     slide = PowerPointCheckerCommon.GetSlideByNumber(pres, 4);
-                    if (slide == null) return false;
+                    if (slide == null)
+                        return Miss("スライド4が見つかりません。");
                     PptShape starShape = null;
                     PptShape circleShape = null;
                     try
                     {
                         starShape = FindP2StarShape(slide);
                         circleShape = FindP2CircleShape(slide);
-                        if (starShape == null || circleShape == null) return false;
+                        if (starShape == null)
+                            PowerPointScoreExplanation.Note("スライド4の星の図形が見つかりません。");
+                        if (circleShape == null)
+                            PowerPointScoreExplanation.Note("スライド4の円の図形が見つかりません。");
+                        if (starShape == null || circleShape == null)
+                            return false;
+
                         TimeLine timeline = null;
                         try
                         {
                             timeline = slide.TimeLine;
-                            if (timeline == null) return false;
+                            if (timeline == null) return Miss(PowerPointScoreExplanation.UnavailableText);
                             Sequence seq = null;
                             try
                             {
                                 seq = timeline.MainSequence;
-                                if (seq == null) return false;
-                                if (!ShapeHasP2NeutronPathAnimation(seq, starShape.Id)) return false;
-                                if (ShapeHasAnimationInSequence(seq, circleShape.Id)) return false;
-                                return true;
+                                if (seq == null) return Miss(PowerPointScoreExplanation.UnavailableText);
+
+                                bool starOk = ShapeHasP2NeutronPathAnimation(seq, starShape.Id);
+                                bool circleOk = !ShapeHasAnimationInSequence(seq, circleShape.Id);
+
+                                // DisplayName は図形名になるため、軌跡の実値は出さない
+                                if (!starOk)
+                                    PowerPointScoreExplanation.Note("星の軌跡が「ニュートロン」になっていません。");
+
+                                if (!circleOk)
+                                    PowerPointScoreExplanation.Note("円にアニメーションが設定されています。");
+
+                                return starOk && circleOk;
                             }
                             finally
                             {
@@ -522,8 +767,59 @@ namespace Libraries.Group1
                     if (slide != null) { try { Marshal.ReleaseComObject(slide); } catch { } }
                 }
             }
-            catch { return false; }
+            catch { return Miss(PowerPointScoreExplanation.UnavailableText); }
             finally { if (pres != null) { try { Marshal.ReleaseComObject(pres); } catch { } } }
+        }
+
+        private static string FormatSeconds(float seconds)
+        {
+            if (Math.Abs(seconds - Math.Round(seconds)) < 0.05f)
+                return ((int)Math.Round(seconds)).ToString();
+            return seconds.ToString("0.##");
+        }
+
+        /// <summary>スプリット系（オプション違い含む）かどうか。</summary>
+        private static bool IsP2SplitFamilyEffect(int effectVal)
+        {
+            return effectVal == PpEffectSplitHorizontalOut
+                || effectVal == PpEffectSplitHorizontalIn
+                || effectVal == PpEffectSplitVerticalOut
+                || effectVal == PpEffectSplitVerticalIn;
+        }
+
+        private static Effect FindFirstEffectForShape(Sequence seq, int shapeId)
+        {
+            if (seq == null) return null;
+            int seqCount = seq.Count;
+            for (int j = 1; j <= seqCount; j++)
+            {
+                Effect eff = null;
+                try
+                {
+                    eff = seq[j];
+                    if (eff == null) continue;
+                    PptShape es = null;
+                    try
+                    {
+                        es = eff.Shape;
+                        if (es != null && es.Id == shapeId)
+                        {
+                            Effect result = eff;
+                            eff = null;
+                            return result;
+                        }
+                    }
+                    finally
+                    {
+                        if (es != null) { try { Marshal.ReleaseComObject(es); } catch { } }
+                    }
+                }
+                finally
+                {
+                    if (eff != null) { try { Marshal.ReleaseComObject(eff); } catch { } }
+                }
+            }
+            return null;
         }
 
         private static bool IsTransitionDurationThreeSeconds(float duration)
@@ -540,8 +836,7 @@ namespace Libraries.Group1
         /// <summary>日本語UI「切り替え」の既定オプション = ppEffectSwitchRight (3903)。</summary>
         private static bool IsP2SwitchTransition(int entryEffect)
         {
-            const int ppEffectSwitchRight = 3903;
-            return entryEffect == ppEffectSwitchRight;
+            return entryEffect == PpEffectSwitchRight;
         }
 
         private static PptShape FindP2Blackboard3DModel(Slide slide)
@@ -577,38 +872,6 @@ namespace Libraries.Group1
                     return true;
             }
             catch { }
-            return false;
-        }
-
-        private static bool ShapeHasP2FlyFromTopLeftAnimation(Sequence seq, int shapeId)
-        {
-            if (seq == null) return false;
-            int seqCount = seq.Count;
-            for (int j = 1; j <= seqCount; j++)
-            {
-                Effect eff = null;
-                try
-                {
-                    eff = seq[j];
-                    if (eff == null) continue;
-                    try
-                    {
-                        PptShape es = eff.Shape;
-                        if (es == null) continue;
-                        try
-                        {
-                            if (es.Id == shapeId && IsP2FlyFromTopLeftAnimation(eff))
-                                return true;
-                        }
-                        finally { try { Marshal.ReleaseComObject(es); } catch { } }
-                    }
-                    catch { }
-                }
-                finally
-                {
-                    if (eff != null) { try { Marshal.ReleaseComObject(eff); } catch { } }
-                }
-            }
             return false;
         }
 

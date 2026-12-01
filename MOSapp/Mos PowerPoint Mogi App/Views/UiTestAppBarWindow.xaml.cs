@@ -125,12 +125,13 @@ namespace MOS_PowerPoint_app.Views
         private int _groupId = 1; // グループIDを保存
         private List<TaskInfo> _tasks;
         private ProjectData _projectData;
-        private readonly Dictionary<int, bool[]> _localCompletedStates = new Dictionary<int, bool[]>();
-        private readonly Dictionary<int, bool[]> _localFlaggedStates = new Dictionary<int, bool[]>();
+        private PowerPointTaskReviewScope CurrentReviewScope() =>
+            PowerPointTaskReviewScope.FromMode(_isVariantMode, PowerPointVariantScoring.DefaultVariantSetNo);
+
         private Dictionary<int, bool[]> _projectTaskCompletedStates =>
-            _isVariantMode ? PowerPointTaskReviewStateStore.Completed() : _localCompletedStates;
+            PowerPointTaskReviewStateStore.Completed(CurrentReviewScope());
         private Dictionary<int, bool[]> _projectTaskFlaggedStates =>
-            _isVariantMode ? PowerPointTaskReviewStateStore.Flagged() : _localFlaggedStates;
+            PowerPointTaskReviewStateStore.Flagged(CurrentReviewScope());
         private Dictionary<int, bool[]> _projectTaskViewedStates = new Dictionary<int, bool[]>(); // プロジェクトごとの閲覧状態（未読問題の追跡用）
         private DateTime _projectStartTime; // プロジェクト開始時刻
         private DispatcherTimer _projectTimer; // プロジェクト用タイマー（5分制限）
@@ -144,7 +145,10 @@ namespace MOS_PowerPoint_app.Views
         private AnswerStepsWindow _answerStepsWindow;
         private bool _answerGuideUserDismissed;
         private bool _suppressAnswerGuideDismissTracking;
-        private bool _officeExitCleanupDone;
+        private bool _examEndCleanupDone;
+        private bool _suppressPptQuitOnClose;
+        private bool _isClosing;
+        private bool _isClosed;
         private readonly MainViewModel _viewModel;
 
         public int CurrentProjectId => _currentProjectId;
@@ -171,16 +175,16 @@ namespace MOS_PowerPoint_app.Views
             _onScoreClick = onScoreClick;
             _isVariantMode = isVariantMode;
             _viewModel = viewModel;
-            if (_isVariantMode)
-            {
-                // 類題セッション開始時に教材スコープと分離した結果バケットをクリア
-                Libraries.ScoreResultStore.ClearGroup(_groupId, PowerPointVariantScoring.DefaultVariantSetNo);
-            }
+            // セッション開始時に当該スコープの採点結果・詳細理由をクリア
+            Libraries.ScoreResultStore.ClearGroup(
+                _groupId,
+                _isVariantMode ? PowerPointVariantScoring.DefaultVariantSetNo : 0);
             if (_viewModel != null)
             {
                 DataContext = _viewModel;
                 _viewModel.CloseAnswerGuideRequested += OnCloseAnswerGuideRequested;
                 _viewModel.PropertyChanged += OnViewModelPropertyChanged;
+                _viewModel.ExamEnded += OnExamEnded;
             }
             var scoreBtn = FindName("ScoreButton") as System.Windows.Controls.Button;
             if (scoreBtn != null)
@@ -427,12 +431,90 @@ namespace MOS_PowerPoint_app.Views
             }
         }
 
-        private void BeginScoringSession()
+        /// <summary>
+        /// Excel/Word SuspendChromeWhileHidden 相当。採点／結果表示中に AppBar を即隠し、タイマーも止める。
+        /// </summary>
+        public void SuspendChromeWhileHidden()
+        {
+            try { _timer?.Stop(); } catch { /* ignore */ }
+            try { _projectTimer?.Stop(); } catch { /* ignore */ }
+            try
+            {
+                if (IsLoaded && IsVisible)
+                    Hide();
+            }
+            catch (InvalidOperationException)
+            {
+                // already closing/closed
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[UiTestAppBarWindow] SuspendChromeWhileHidden: " + ex.Message);
+            }
+        }
+
+        /// <summary>Suspend 後の再表示でタイマーを戻す。</summary>
+        public void ResumeChromeTimers()
+        {
+            if (_isClosing || _isClosed)
+                return;
+            try
+            {
+                if (!MainWindow.IsTimerDisabled && !_isPaused)
+                    _timer?.Start();
+                if (!_isPaused)
+                    _projectTimer?.Start();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[UiTestAppBarWindow] ResumeChromeTimers: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 一括採点〜結果表示中は AppBar / Main / Review を隠す（Excel/Word HideExamChromeForScoring 相当）。
+        /// </summary>
+        private void HideExamChromeForScoring()
+        {
+            try
+            {
+                System.Diagnostics.Debug.WriteLine("[UiTestAppBarWindow] Hiding AppBar/Main for scoring");
+                SuspendChromeWhileHidden();
+
+                foreach (var review in System.Windows.Application.Current.Windows.OfType<ReviewPageWindow>().ToList())
+                {
+                    try
+                    {
+                        if (review.IsVisible)
+                            review.Hide();
+                    }
+                    catch (InvalidOperationException) { /* already closing */ }
+                }
+
+                var mainWindow = System.Windows.Application.Current.Windows.OfType<MainWindow>().FirstOrDefault();
+                if (mainWindow != null && mainWindow.IsVisible)
+                    mainWindow.Hide();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[UiTestAppBarWindow] HideExamChromeForScoring: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// 採点セッション開始。hideExamChrome は一括採点〜結果表示のみ true（Excel/Word と同様）。
+        /// アプリバーのその場採点では false のまま AppBar を表示し続ける。
+        /// </summary>
+        private void BeginScoringSession(bool hideExamChrome = false)
         {
             _isScoring = true;
-            _timer?.Stop();
-            _projectTimer?.Stop();
-            System.Diagnostics.Debug.WriteLine("[UiTestAppBarWindow] BeginScoringSession");
+            if (hideExamChrome)
+                HideExamChromeForScoring();
+            System.Diagnostics.Debug.WriteLine(
+                $"[UiTestAppBarWindow] BeginScoringSession hideExamChrome={hideExamChrome}");
         }
 
         private void EndScoringSession(bool restartTimers = true)
@@ -452,6 +534,9 @@ namespace MOS_PowerPoint_app.Views
                 _timer?.Start();
                 _projectTimer?.Start();
             }
+
+            // 一括採点開始時に無効化した閉じる／手順／次プロ等を戻す。
+            ApplyNavigationLockState();
 
             System.Diagnostics.Debug.WriteLine($"[UiTestAppBarWindow] EndScoringSession restartTimers={restartTimers}");
         }
@@ -547,16 +632,17 @@ namespace MOS_PowerPoint_app.Views
         {
                 System.Diagnostics.Debug.WriteLine("[UiTestAppBarWindow] Showing result window (scoring all projects first)");
 
-                BeginScoringSession();
+                BeginScoringSession(hideExamChrome: true);
+                ApplyNavigationLockState();
 
                 Dictionary<int, bool[]> completedSnapshot = PowerPointTaskReviewState.Clone(_projectTaskCompletedStates);
                 Dictionary<int, bool[]> flaggedSnapshot = PowerPointTaskReviewState.Clone(_projectTaskFlaggedStates);
                 
+                // Word/Excel 相当: 採点中オーバーレイ＋最前面維持。レビュー操作は Hide＋_isScoring でロック済み。
                 overlay = CreateScoringProgressOverlay();
                 overlay.Window.Show();
                 overlay.Window.Activate();
 
-                // PowerPoint 側が前面化しても、採点中表示が背面に回らないように保護する。
                 overlayKeepOnTopTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
                 overlayKeepOnTopTimer.Tick += (_, __) =>
                 {
@@ -570,6 +656,9 @@ namespace MOS_PowerPoint_app.Views
                 };
                 overlayKeepOnTopTimer.Start();
                 await Task.Yield();
+
+                // 受講者の PowerPoint 操作・閉じを防ぐ（採点オーバーレイと併用、ダイアログは出さない）
+                PowerPointStartupInputGate.BeginBatch();
                 
                 // 全プロジェクトを採点（バックグラウンドで実行）
                 Dictionary<int, List<bool>> allResults = null;
@@ -591,6 +680,14 @@ namespace MOS_PowerPoint_app.Views
                     }
                     finally
                     {
+                        try { PowerPointStartupInputGate.EndBatch(); }
+                        catch (Exception ex)
+                        {
+                            System.Diagnostics.Debug.WriteLine(
+                                "[ScoreAllProjects] EndBatch: " + ex.Message);
+                        }
+                        try { PowerPointStartupInputGate.EnsurePowerPointInputEnabled(); }
+                        catch { }
                         try { ClosePowerPointAfterBatchScoring(); }
                         catch (Exception ex)
                         {
@@ -636,17 +733,18 @@ namespace MOS_PowerPoint_app.Views
                     }
                 }
                 
-                if (_isVariantMode && allResults.Count > 0)
+                if (allResults.Count > 0)
                 {
                     Libraries.ScoreResultStore.SnapshotGroupIfEmpty(
-                        _groupId, PowerPointVariantScoring.DefaultVariantSetNo);
+                        _groupId,
+                        _isVariantMode ? PowerPointVariantScoring.DefaultVariantSetNo : 0);
                 }
 
-                // 結果画面を作成（採点結果を渡す）
+                // 結果画面へは採点前スナップショットを渡す（解答済み／見直すを採点処理で壊さない）
                 var resultWindow = new ResultWindow(
-                    _projectTaskCompletedStates,
-                    _projectTaskFlaggedStates,
-                    _projectTaskViewedStates,
+                    completedSnapshot,
+                    flaggedSnapshot,
+                    PowerPointTaskReviewState.Clone(_projectTaskViewedStates),
                     _groupId,
                     allResults,
                     fromScoringLog: false,
@@ -654,29 +752,8 @@ namespace MOS_PowerPoint_app.Views
                 resultWindow.WindowStartupLocation = WindowStartupLocation.CenterScreen;
                 resultWindow.Topmost = true;
                 
-                resultWindow.OnEndRequested = () =>
-                {
-                    CloseAllPowerPointPresentations();
-                    try
-                    {
-                        var pptProcesses = Process.GetProcessesByName("POWERPNT");
-                        foreach (var proc in pptProcesses)
-                        {
-                            proc.Kill();
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        System.Diagnostics.Debug.WriteLine($"[OnEndRequested] PowerPoint プロセス終了エラー: {ex.Message}");
-                    }
-                    this.Close();
-                    var main = System.Windows.Application.Current.Windows.OfType<MainWindow>().FirstOrDefault();
-                    if (main != null)
-                    {
-                        main.Show();
-                        main.Activate();
-                    }
-                };
+                // Quit / Main 復帰は ResultWindow.PerformExitCleanup（ScoreAll 後は skip-Quit）
+                resultWindow.OnEndRequested = null;
                 
                 resultWindow.OnNavigateToTask = (projectId, taskId) =>
                 {
@@ -695,6 +772,8 @@ namespace MOS_PowerPoint_app.Views
             }
             catch (Exception ex)
             {
+                try { PowerPointStartupInputGate.EndBatch(); } catch { }
+                try { PowerPointStartupInputGate.EnsurePowerPointInputEnabled(); } catch { }
                 if (overlay != null)
                 {
                     overlayKeepOnTopTimer?.Stop();
@@ -706,6 +785,7 @@ namespace MOS_PowerPoint_app.Views
             }
             finally
             {
+                try { PowerPointStartupInputGate.EnsurePowerPointInputEnabled(); } catch { }
                 EndScoringSession(restartTimers: false);
             }
         }
@@ -725,50 +805,84 @@ namespace MOS_PowerPoint_app.Views
 
             public void Update(string message, int completed, int total)
             {
+                // Excel/Word と同様、メッセージ側に（完了/総数）を含める。ここでは二重付与しない。
                 if (_message != null)
-                    _message.Text = total > 0 ? $"{message}（{completed}/{total}）" : message;
+                    _message.Text = message ?? string.Empty;
                 if (_progress != null)
                 {
-                    _progress.Maximum = Math.Max(total, 1);
-                    _progress.Value = Math.Max(0, Math.Min(completed, total));
+                    int safeTotal = Math.Max(total, 1);
+                    _progress.IsIndeterminate = false;
+                    _progress.Maximum = safeTotal;
+                    _progress.Value = Math.Max(0, Math.Min(completed, safeTotal));
                 }
             }
         }
+
+        /// <summary>Excel/Word FormatProjectScoredProgress 相当。</summary>
+        private static string FormatProjectScoredProgress(int projectId, int completed, int total)
+        {
+            if (completed >= total && total > 0)
+                return $"採点が完了しました（{completed}/{total}）";
+            return $"プロジェクト{projectId}を採点しました（{completed}/{total}）";
+        }
+
+        private const string BatchScoringWaitNotice =
+            "表示されているファイルは操作せず、そのままお待ちください。";
 
         private static ScoringProgressOverlay CreateScoringProgressOverlay()
         {
             var message = new TextBlock
             {
                 Text = "採点の準備をしています...",
-                FontSize = 14,
+                FontSize = 18,
                 TextWrapping = TextWrapping.Wrap,
                 TextAlignment = TextAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Stretch,
-                Margin = new Thickness(0, 0, 0, 12)
+                HorizontalAlignment = HorizontalAlignment.Center,
+                MaxWidth = 320,
+                Margin = new Thickness(0, 0, 0, 12),
+                Foreground = new SolidColorBrush(Color.FromRgb(30, 64, 175))
             };
             var progress = new ProgressBar
             {
-                Height = 14,
+                Height = 20,
+                Width = 320,
                 IsIndeterminate = false,
                 Minimum = 0,
                 Maximum = 1,
                 Value = 0
             };
+            var waitNotice = new TextBlock
+            {
+                Text = BatchScoringWaitNotice,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                MaxWidth = 320,
+                Margin = new Thickness(0, 12, 0, 0),
+                Foreground = new SolidColorBrush(Color.FromRgb(31, 41, 55))
+            };
             var window = new Window
             {
                 Title = "採点中",
-                Width = 360,
-                Height = 150,
+                Width = 380,
+                MinHeight = 140,
+                SizeToContent = SizeToContent.Height,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen,
-                WindowStyle = WindowStyle.ToolWindow,
+                WindowStyle = WindowStyle.None,
                 ResizeMode = ResizeMode.NoResize,
                 ShowInTaskbar = false,
                 Topmost = true,
+                Background = new SolidColorBrush(Color.FromRgb(255, 255, 255)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(30, 64, 175)),
+                BorderThickness = new Thickness(2),
                 Content = new StackPanel
                 {
-                    Margin = new Thickness(16, 14, 16, 14),
+                    Margin = new Thickness(24),
+                    HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Children = { message, progress }
+                    Children = { message, progress, waitNotice }
                 }
             };
             return new ScoringProgressOverlay(window, message, progress);
@@ -899,7 +1013,10 @@ namespace MOS_PowerPoint_app.Views
 
             foreach (int projectId in projectIdList)
             {
-                progress?.Invoke($"プロジェクト {projectId} を採点中", completedProjects, projectIdList.Count);
+                progress?.Invoke(
+                    $"プロジェクト{projectId}を採点中（{completedProjects + 1}/{projectIdList.Count}）",
+                    completedProjects,
+                    projectIdList.Count);
                 var list = new List<bool>();
                 try
                 {
@@ -934,7 +1051,10 @@ namespace MOS_PowerPoint_app.Views
                 finally
                 {
                     completedProjects++;
-                    progress?.Invoke($"プロジェクト {projectId} の採点が完了しました", completedProjects, projectIdList.Count);
+                    progress?.Invoke(
+                        FormatProjectScoredProgress(projectId, completedProjects, projectIdList.Count),
+                        completedProjects,
+                        projectIdList.Count);
                 }
             }
 
@@ -1006,7 +1126,10 @@ namespace MOS_PowerPoint_app.Views
                     $"P{(taskFileExists ? taskFileProjectId : _currentProjectId)} confirmed={allowSnapshotSkip} taskFile={taskFileExists}");
                 foreach (var project in projectsToScore)
                 {
-                    progress?.Invoke($"プロジェクト {project.ProjectId} を採点中", completedProjects, projectsToScore.Count);
+                    progress?.Invoke(
+                        $"プロジェクト{project.ProjectId}を採点中（{completedProjects + 1}/{projectsToScore.Count}）",
+                        completedProjects,
+                        projectsToScore.Count);
                     var projectTimer = Stopwatch.StartNew();
                     var list = new List<bool>();
                     try
@@ -1021,32 +1144,55 @@ namespace MOS_PowerPoint_app.Views
                         if (!connected)
                         {
                             System.Diagnostics.Debug.WriteLine($"[ScoreAllProjects] PowerPoint に接続できないかプレゼンがありません (Project {project.ProjectId})");
-                            for (int i = 0; i < project.Tasks.Count; i++)
+                            foreach (var task in project.Tasks.OrderBy(t => t.TaskId))
+                            {
                                 list.Add(false);
+                                Libraries.PowerPointScoreExplanation.ClearCheckerReason();
+                                string unavailable = Libraries.PowerPointScoreExplanation.ResolveFailReason(
+                                    passed: false, unavailable: true);
+                                Libraries.ScoreResultStore.RecordResult(
+                                    _groupId, project.ProjectId, task.TaskId, false, unavailable);
+                            }
                             results[project.ProjectId] = list;
                             continue;
                         }
                         foreach (var task in project.Tasks.OrderBy(t => t.TaskId))
                         {
                             bool passed = false;
+                            string failReason = "";
                             try
                             {
-                                // スナップショット ID Mismatch を防ぐため、採点前に current_task を更新し、
-                                // VSTO 側の snapshot 更新を短時間待ってから GradeTask を呼ぶ。
+                                // VSTO ACK を待つ（課題開始時ベースラインは上書きしない）。
+                                // 破壊判定スキップは ACK 成否と独立し、採点前の baseline 確定結果だけを見る。
                                 int attemptNo = Libraries.PPTaskAttemptRegistry.GetAttempt(project.ProjectId, task.TaskId);
-                                bool snapshotReady = grader.StartTaskAndWaitForSnapshot(project.ProjectId, task.TaskId, attemptNo, 2000, 50);
+                                bool ackReady = grader.StartTaskAndWaitForSnapshot(project.ProjectId, task.TaskId, attemptNo, 2000, 50);
+                                if (!ackReady)
+                                {
+                                    System.Diagnostics.Debug.WriteLine(
+                                        $"[ScoreAllProjects] VSTO ACK timeout P{project.ProjectId}-T{task.TaskId} (destructiveConfirmed={allowSnapshotSkip})");
+                                }
+                                Libraries.PowerPointScoreExplanation.ClearCheckerReason();
                                 passed = grader.GradeTask(
                                     project.ProjectId,
                                     task.TaskId,
                                     attemptNo,
                                     batchScoring: true,
-                                    skipFreshSnapshotCompare: allowSnapshotSkip && snapshotReady);
+                                    skipFreshSnapshotCompare: allowSnapshotSkip,
+                                    out bool gateFailed,
+                                    out List<string> gateActions);
+                                failReason = Libraries.PowerPointScoreExplanation.ResolveFailReason(
+                                    passed, gateFailed, gateActions);
                             }
                             catch (Exception ex)
                             {
+                                Libraries.PowerPointScoreExplanation.ClearCheckerReason();
+                                failReason = Libraries.PowerPointScoreExplanation.ResolveFailReason(
+                                    passed: false, unavailable: true);
                                 System.Diagnostics.Debug.WriteLine($"[ScoreAllProjects] GradeTask {project.ProjectId}-{task.TaskId}: {ex.Message}");
                             }
                             list.Add(passed);
+                            Libraries.ScoreResultStore.RecordResult(
+                                _groupId, project.ProjectId, task.TaskId, passed, failReason);
                         }
                         results[project.ProjectId] = list;
                     }
@@ -1062,7 +1208,10 @@ namespace MOS_PowerPoint_app.Views
                     {
                         completedProjects++;
                         PPGradingPerf.Log("ScoreAllProjects.Project", projectTimer.ElapsedMilliseconds, $"P{project.ProjectId}");
-                        progress?.Invoke($"プロジェクト {project.ProjectId} の採点が完了しました", completedProjects, projectsToScore.Count);
+                        progress?.Invoke(
+                            FormatProjectScoredProgress(project.ProjectId, completedProjects, projectsToScore.Count),
+                            completedProjects,
+                            projectsToScore.Count);
                     }
                 }
             }
@@ -1093,6 +1242,15 @@ namespace MOS_PowerPoint_app.Views
             }
 
             System.Diagnostics.Debug.WriteLine($"NavigateToTask called: ProjectId={projectId}, TaskId={taskId}");
+
+            // Excel/Word NavigateToTask と同様: 前の終了（採点／結果に戻る）が終わるまで開かない
+            if (_viewModel != null && !_viewModel.WaitForPowerPointShutdownToCompleteBeforeOpeningProject())
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[UiTestAppBarWindow] NavigateToTask blocked by PowerPoint shutdown gate");
+                return;
+            }
+
             ScoreResultWindow.TryBringOpenToFront();
 
             try
@@ -1131,7 +1289,9 @@ namespace MOS_PowerPoint_app.Views
                     this.WindowState = WindowState.Normal;
                     this.Activate();
                     this.Focus();
+                    ResumeChromeTimers();
                     BeginProjectWorkSession();
+                    ApplyNavigationLockState();
 
                     System.Diagnostics.Debug.WriteLine($"プロジェクト{projectId}のタスク{taskId}に移動しました");
                 });
@@ -1139,43 +1299,22 @@ namespace MOS_PowerPoint_app.Views
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"ナビゲーションエラー: {ex.Message}");
+                ApplyNavigationLockState();
             }
         }
         
         /// <summary>
-        /// 採点結果を結果画面用の解答済み状態に反映する（方式B: 採点で合格したタスクを〇で表示するため）
+        /// 以前は採点の正否で「解答済み」配列を上書きしていたが、
+        /// 解答済み＋✖の赤表示や自己判定列と衝突するため、ユーザーの解答済み／あとで見直すは維持する。
+        /// 〇／✖は ResultWindow の採点結果（allResults / ScoreResultStore）側で出す。
         /// </summary>
-        /// <param name="projectId">対象プロジェクトID</param>
-        /// <param name="taskResults">採点結果（TaskNumber は 1 始まり、IsPassed で合格/不合格）</param>
         public void ApplyScoreResults(int projectId, IEnumerable<MOS_PowerPoint_app.TaskResult> taskResults)
         {
             if (taskResults == null) return;
-            var list = taskResults.ToList();
-            if (list.Count == 0) return;
-            int arraySize = list.Max(t => t.TaskNumber);
-            if (arraySize < 1) return;
-            if (!_projectTaskCompletedStates.ContainsKey(projectId) || _projectTaskCompletedStates[projectId].Length < arraySize)
-            {
-                var newArray = new bool[arraySize];
-                if (_projectTaskCompletedStates.ContainsKey(projectId))
-                {
-                    var old = _projectTaskCompletedStates[projectId];
-                    Array.Copy(old, newArray, Math.Min(old.Length, arraySize));
-                }
-                _projectTaskCompletedStates[projectId] = newArray;
-            }
-            bool[] completedStates = _projectTaskCompletedStates[projectId];
-            foreach (var task in list)
-            {
-                int index = task.TaskNumber - 1;
-                if (index >= 0 && index < completedStates.Length)
-                {
-                    completedStates[index] = task.IsPassed;
-                }
-            }
-            if (_isVariantMode)
-                PowerPointTaskReviewStateStore.Persist();
-            System.Diagnostics.Debug.WriteLine($"[ApplyScoreResults] プロジェクト{projectId}: {list.Count(r => r.IsPassed)}/{list.Count} を解答済みに反映しました");
+            int passed = taskResults.Count(t => t != null && t.IsPassed);
+            int total = taskResults.Count();
+            System.Diagnostics.Debug.WriteLine(
+                $"[ApplyScoreResults] P{projectId}: 採点 {passed}/{total}（解答済み状態は上書きしない）");
         }
         
         private void ProjectTimer_Tick(object sender, EventArgs e)
@@ -1535,46 +1674,144 @@ namespace MOS_PowerPoint_app.Views
             var result = MessageBox.Show("アプリ自体を終了します。本当にいいですか？", "確認", MessageBoxButton.YesNo, MessageBoxImage.Question);
             if (result != MessageBoxResult.Yes)
                 return;
-            // PP 終了と Main 復帰は Closing / OnAppBarWindowClosed 側
-            this.Close();
+            // 確認後は EndExam → ExamEnded で遅延 Close（Word 相当）
+            SuspendChromeWhileHidden();
+            RequestExamEndCleanup();
+        }
+
+        /// <summary>
+        /// 教材↔類題などで AppBar を作り直すとき用。Close しても PowerPoint は終了しない。
+        /// </summary>
+        public void CloseReplacingWithNewAppBar()
+        {
+            _suppressPptQuitOnClose = true;
+            _examEndCleanupDone = true;
+            PowerPointLifecycleDiag.Log(
+                "AppBar.CloseReplacingWithNewAppBar",
+                $"P{_currentProjectId} variant={_isVariantMode}");
+            Close();
+        }
+
+        private void OnExamEnded(object sender, EventArgs e)
+        {
+            try
+            {
+                _examEndCleanupDone = true;
+                try { CloseAnswerGuide(); } catch { /* ignore */ }
+                SuspendChromeWhileHidden();
+
+                if (_isClosing || _isClosed)
+                {
+                    PowerPointLifecycleDiag.Log("AppBar.OnExamEnded", "skip-Close (already closing)");
+                    return;
+                }
+
+                PowerPointLifecycleDiag.Log("AppBar.OnExamEnded", "Hide-done Close-scheduled");
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    try
+                    {
+                        if (_isClosed || _isClosing)
+                            return;
+                        Close();
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            "[UiTestAppBarWindow] OnExamEnded Close: " + ex);
+                        PowerPointLifecycleDiag.Log(
+                            "AppBar.OnExamEnded",
+                            "close-error=" + ex.GetType().Name + ":" + ex.Message);
+                    }
+                }), DispatcherPriority.Background);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[UiTestAppBarWindow] OnExamEnded: " + ex);
+            }
         }
 
         protected override void OnClosing(CancelEventArgs e)
         {
-            PerformOfficeExitCleanup();
-            base.OnClosing(e);
-        }
-
-        /// <summary>Alt+F4 等でも PowerPoint を終了し、Hidden Main だけの残留を防ぐ。</summary>
-        private void PerformOfficeExitCleanup()
-        {
-            if (_officeExitCleanupDone)
-                return;
-            _officeExitCleanupDone = true;
+            _isClosing = true;
             try
             {
-                try { PowerPointStartupInputGate.End(); } catch { /* ignore */ }
-                _timer?.Stop();
-                _projectTimer?.Stop();
-                try { Libraries.PPLogReader.ClearVariantSetNo(); } catch { /* ignore */ }
-                SaveAllPowerPointPresentations();
-                CloseAllPowerPointPresentations();
-                try
-                {
-                    var pptProcesses = Process.GetProcessesByName("POWERPNT");
-                    foreach (var proc in pptProcesses)
-                    {
-                        try { proc.Kill(); } catch { /* ignore */ }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"[PerformOfficeExitCleanup] PowerPoint プロセス終了エラー: {ex.Message}");
-                }
+                PowerPointLifecycleDiag.Log(
+                    "AppBar.OnClosing",
+                    $"P{_currentProjectId} variant={_isVariantMode} cancel={e.Cancel} suppressQuit={_suppressPptQuitOnClose} examEndDone={_examEndCleanupDone}");
+                RequestExamEndCleanup();
+                try { _timer?.Stop(); } catch { /* ignore */ }
+                try { _projectTimer?.Stop(); } catch { /* ignore */ }
+                base.OnClosing(e);
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine("[UiTestAppBarWindow] PerformOfficeExitCleanup: " + ex.Message);
+                System.Diagnostics.Debug.WriteLine(
+                    "[UiTestAppBarWindow] OnClosing: " + ex);
+                try { base.OnClosing(e); } catch { /* ignore */ }
+            }
+        }
+
+        /// <summary>
+        /// Excel/Word RequestExamEndCleanup 相当。PP Quit は ViewModel.EndExam の STA スレッドに委譲する。
+        /// </summary>
+        private void RequestExamEndCleanup()
+        {
+            if (_examEndCleanupDone)
+            {
+                PowerPointLifecycleDiag.Log("AppBar.RequestExamEndCleanup", "skipped-already-done");
+                return;
+            }
+
+            if (_suppressPptQuitOnClose)
+            {
+                _examEndCleanupDone = true;
+                PowerPointLifecycleDiag.Log(
+                    "AppBar.RequestExamEndCleanup",
+                    "skipped (replace) P" + _currentProjectId);
+                return;
+            }
+
+            bool examStillActive = _viewModel != null && _viewModel.CurrentProject != null;
+            if (!examStillActive)
+            {
+                _examEndCleanupDone = true;
+                // ScoreAll 後など CurrentProject が無いが PID だけ残る場合は BeginShutdown へ
+                if (PowerPointApplicationManager.CurrentExamPid > 0)
+                {
+                    PowerPointLifecycleDiag.Log(
+                        "AppBar.RequestExamEndCleanup",
+                        "no-CurrentProject BeginShutdown pid=" + PowerPointApplicationManager.CurrentExamPid);
+                    try
+                    {
+                        PowerPointApplicationManager.BeginShutdownPowerPointForEndExam("AppBarClose");
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            "[UiTestAppBarWindow] RequestExamEndCleanup BeginShutdown: " + ex.Message);
+                    }
+                }
+                else
+                {
+                    PowerPointLifecycleDiag.Log("AppBar.RequestExamEndCleanup", "skipped (no active exam)");
+                }
+                return;
+            }
+
+            _examEndCleanupDone = true;
+            PowerPointLifecycleDiag.Log(
+                "AppBar.RequestExamEndCleanup",
+                $"EndExam P{_currentProjectId} variant={_isVariantMode}");
+            try
+            {
+                _viewModel.EndExamCommand?.Execute(null);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("[UiTestAppBarWindow] RequestExamEndCleanup: " + ex.Message);
+                PowerPointLifecycleDiag.Log("AppBar.RequestExamEndCleanup", "error=" + ex.Message);
             }
         }
         
@@ -1593,6 +1830,8 @@ namespace MOS_PowerPoint_app.Views
         {
             _fromResultWindow = fromResultWindow;
             UpdateReviewPageButtonVisibility();
+            // 結果→タスク戻り時に、採点中ロックで残った無効状態を解除する。
+            ApplyNavigationLockState();
         }
 
         /// <summary>
@@ -1651,8 +1890,8 @@ namespace MOS_PowerPoint_app.Views
                     TryRescorePendingRetryTasks();
                 }
 
-                // Word と同様: Project を閉じて空の PP も終了（長いプロセス待ちはしない）
-                PowerPointApplicationManager.ClosePowerPointForReturnToResult();
+                // Word と同様: 結果戻りは BeginShutdown（UI は待たない）。二重起動は合流する。
+                PowerPointApplicationManager.BeginShutdownPowerPointForEndExam("ReturnToResult");
 
                 // 結果画面を表示
                 if (_resultWindow != null && !_resultWindow.IsVisible)
@@ -3244,6 +3483,16 @@ namespace MOS_PowerPoint_app.Views
                     // PowerPointウィンドウを画面の上部2/3に配置
                     PositionPowerPointWindow();
 
+                    try
+                    {
+                        PowerPointApplicationManager.NoteExamSession(pptApp);
+                    }
+                    catch (Exception noteEx)
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            "[OpenProjectDocument] NoteExamSession: " + noteEx.Message);
+                    }
+
                     System.Diagnostics.Debug.WriteLine($"プロジェクト{projectId}のプレゼンテーションを開きました: {filePath}");
                     return true;
                 }
@@ -3360,6 +3609,12 @@ namespace MOS_PowerPoint_app.Views
             _projectTimer?.Start();
         }
         
+        /// <summary>一括リセット後に、開いている AppBar の解答済み／見直す表示を Store に合わせて更新する。</summary>
+        public void RefreshTaskReviewDisplayAfterBulkReset()
+        {
+            UpdateTaskDisplay();
+        }
+
         private void FlagButton_Click(object sender, RoutedEventArgs e)
         {
             int minLength = Math.Max(_tasks != null ? _tasks.Count : 1, _currentTaskId);
@@ -3369,8 +3624,7 @@ namespace MOS_PowerPoint_app.Views
                 _currentProjectId,
                 _currentTaskId,
                 minLength);
-            if (_isVariantMode)
-                PowerPointTaskReviewStateStore.Persist();
+            PowerPointTaskReviewStateStore.Persist();
             UpdateTaskDisplay();
         }
         
@@ -3384,8 +3638,7 @@ namespace MOS_PowerPoint_app.Views
                 _currentProjectId,
                 _currentTaskId,
                 minLength);
-            if (_isVariantMode)
-                PowerPointTaskReviewStateStore.Persist();
+            PowerPointTaskReviewStateStore.Persist();
             UpdateTaskDisplay();
         }
         
@@ -3405,7 +3658,7 @@ namespace MOS_PowerPoint_app.Views
                 if (result == MessageBoxResult.Yes)
                 {
                     // リセット前にスナップショットをクリアし、アドイン側に再取得を促す
-                    Libraries.PPLogReader.ClearSnapshot();
+                    Libraries.PPLogReader.ClearSnapshotArtifacts();
                     ResetProject(_groupId, _currentProjectId);
                     PowerPointChecker1_1.ResetTask4SlideDeletionState();
                     MessageBox.Show("プロジェクトをリセットしました。", "リセット完了", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -3426,17 +3679,7 @@ namespace MOS_PowerPoint_app.Views
                     }
                     WriteCurrentTaskFile();
 
-                    if (_isVariantMode)
-                    {
-                        PowerPointTaskReviewStateStore.ClearProject(_currentProjectId);
-                    }
-                    else
-                    {
-                        int taskCount = _tasks != null ? _tasks.Count : 0;
-                        int arraySize = Math.Max(taskCount, 1);
-                        _localCompletedStates[_currentProjectId] = new bool[arraySize];
-                        _localFlaggedStates[_currentProjectId] = new bool[arraySize];
-                    }
+                    PowerPointTaskReviewStateStore.ClearProject(CurrentReviewScope(), _currentProjectId);
                     UpdateTaskDisplay();
                 }
             }
@@ -3538,14 +3781,15 @@ namespace MOS_PowerPoint_app.Views
             }
         }
 
-        /// <summary>リセットの開き直し失敗時だけ、保存せず PowerPoint を終了する。</summary>
+        /// <summary>リセットの開き直し失敗時だけ、保存せず試験 PID の PowerPoint を終了する（全プロセス Kill しない）。</summary>
         void QuitPowerPointForResetRetry()
         {
-            PowerPointApp pptApp = null;
+            int pid = PowerPointApplicationManager.CurrentExamPid;
             try
             {
                 lock (PowerPointCheckerCommon.PowerPointComInteropSync)
                 {
+                    PowerPointApp pptApp = null;
                     try
                     {
                         pptApp = (PowerPointApp)Marshal.GetActiveObject("PowerPoint.Application");
@@ -3557,11 +3801,12 @@ namespace MOS_PowerPoint_app.Views
 
                     if (pptApp != null)
                     {
+                        if (pid <= 0)
+                            pid = PowerPointApplicationManager.TryGetPowerPointProcessId(pptApp);
                         try { pptApp.DisplayAlerts = PpAlertLevel.ppAlertsNone; } catch { }
                         CloseAllPowerPointPresentations();
                         try { pptApp.Quit(); } catch { }
                         try { Marshal.ReleaseComObject(pptApp); } catch { }
-                        pptApp = null;
                     }
                 }
             }
@@ -3570,68 +3815,130 @@ namespace MOS_PowerPoint_app.Views
                 System.Diagnostics.Debug.WriteLine("[QuitPowerPointForResetRetry] " + ex.Message);
             }
 
-            var wait = Stopwatch.StartNew();
-            while (wait.ElapsedMilliseconds < 5000)
-            {
-                if (Process.GetProcessesByName("POWERPNT").Length == 0)
-                    return;
-                Thread.Sleep(200);
-            }
-
-            foreach (Process process in Process.GetProcessesByName("POWERPNT"))
-            {
-                try
-                {
-                    if (!process.HasExited)
-                        process.Kill();
-                }
-                catch { }
-                finally
-                {
-                    try { process.Dispose(); } catch { }
-                }
-            }
-
+            PowerPointApplicationManager.EnsurePowerPointProcessExited(
+                pid,
+                waitAfterQuitMs: 5000,
+                waitAfterKillMs: 2000,
+                logContext: "QuitPowerPointForResetRetry");
             PPLogReader.ClearVstoHeartbeat();
         }
 
         /// <summary>
         /// 一括採点後に試験ファイルを保存して閉じる。
-        /// PowerPointが最後のファイルを閉じた直後に作る未保存の白紙は保存せず閉じ、ウィンドウも残さない。
+        /// 終了本体は Word 相当の BeginShutdownPowerPointForEndExam に委譲（PID／世代ガード・Task 合流）。
         /// </summary>
         private void ClosePowerPointAfterBatchScoring()
         {
-            CloseAllPowerPointPresentations();
-            lock (PowerPointCheckerCommon.PowerPointComInteropSync)
+            try
             {
-                PowerPointApp pptApp = null;
-                try
-                {
-                    pptApp = (PowerPointApp)Marshal.GetActiveObject("PowerPoint.Application");
-                }
-                catch
-                {
-                    return;
-                }
+                // Quit 前の保険。一括採点ゲートが残っていても PowerPoint を操作不能のままにしない。
+                PowerPointStartupInputGate.EndBatch();
+                PowerPointStartupInputGate.EnsurePowerPointInputEnabled();
+            }
+            catch { }
 
-                try { pptApp.DisplayAlerts = PpAlertLevel.ppAlertsNone; } catch { }
-                for (int pass = 0; pass < 3; pass++)
-                {
-                    CloseUnsavedBlankPresentations(pptApp);
-                    if (GetPresentationCountSafe(pptApp) == 0)
-                        break;
-                    Thread.Sleep(150);
-                }
+            // CloseAll〜非同期 Quit のあいだに白紙ウィンドウが見えないよう先に隠す。
+            PowerPointApplicationManager.TryHideActivePowerPointApplication();
+            TryHidePowerPointApplication();
 
-                try { pptApp.Quit(); }
-                catch (Exception ex)
+            try
+            {
+                CloseAllPowerPointPresentations();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[ClosePowerPointAfterBatchScoring] CloseAll: " + ex.Message);
+            }
+
+            try
+            {
+                lock (PowerPointCheckerCommon.PowerPointComInteropSync)
                 {
-                    System.Diagnostics.Debug.WriteLine("[ClosePowerPointAfterBatchScoring] Quit: " + ex.Message);
+                    PowerPointApp pptApp = null;
+                    try
+                    {
+                        pptApp = (PowerPointApp)Marshal.GetActiveObject("PowerPoint.Application");
+                    }
+                    catch
+                    {
+                        pptApp = null;
+                    }
+
+                    if (pptApp != null)
+                    {
+                        try
+                        {
+                            try { pptApp.Visible = Microsoft.Office.Core.MsoTriState.msoFalse; } catch { }
+                            try { pptApp.DisplayAlerts = PpAlertLevel.ppAlertsNone; } catch { }
+                            for (int pass = 0; pass < 3; pass++)
+                            {
+                                CloseUnsavedBlankPresentations(pptApp);
+                                if (GetPresentationCountSafe(pptApp) == 0)
+                                    break;
+                                Thread.Sleep(150);
+                            }
+                        }
+                        finally
+                        {
+                            try { Marshal.ReleaseComObject(pptApp); } catch { }
+                        }
+                    }
                 }
-                finally
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[ClosePowerPointAfterBatchScoring] blank cleanup: " + ex.Message);
+            }
+
+            try
+            {
+                PowerPointApplicationManager.BeginShutdownPowerPointForEndExam("ScoreAll");
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[ClosePowerPointAfterBatchScoring] BeginShutdown: " + ex.Message);
+            }
+        }
+
+        /// <summary>一括採点後の白紙残存を隠すため、PowerPoint 本体を非表示にする。</summary>
+        private static void TryHidePowerPointApplication()
+        {
+            try
+            {
+                lock (PowerPointCheckerCommon.PowerPointComInteropSync)
                 {
-                    try { Marshal.ReleaseComObject(pptApp); } catch { }
+                    PowerPointApp pptApp = null;
+                    try
+                    {
+                        pptApp = (PowerPointApp)Marshal.GetActiveObject("PowerPoint.Application");
+                    }
+                    catch
+                    {
+                        return;
+                    }
+
+                    try
+                    {
+                        pptApp.Visible = Microsoft.Office.Core.MsoTriState.msoFalse;
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine(
+                            "[TryHidePowerPointApplication] " + ex.Message);
+                    }
+                    finally
+                    {
+                        try { Marshal.ReleaseComObject(pptApp); } catch { }
+                    }
                 }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[TryHidePowerPointApplication] " + ex.Message);
             }
         }
 
@@ -3725,17 +4032,16 @@ namespace MOS_PowerPoint_app.Views
                         int newCount = GetPresentationCountSafe(pptApp);
                         if (newCount >= prevCount)
                         {
-                            System.Diagnostics.Debug.WriteLine($"[CloseAllPowerPointPresentations] Countが減らないため、強制的にプロセスを終了します。 (prev={prevCount}, new={newCount})");
+                            System.Diagnostics.Debug.WriteLine($"[CloseAllPowerPointPresentations] Countが減らないため、試験 PID を強制終了します。 (prev={prevCount}, new={newCount})");
                             _resetCloseUsedProcessKill = true;
-                            try
-                            {
-                                var pptProcesses = System.Diagnostics.Process.GetProcessesByName("POWERPNT");
-                                foreach (var proc in pptProcesses) 
-                                { 
-                                    try { proc.Kill(); proc.WaitForExit(2000); } catch { } 
-                                }
-                            }
-                            catch { }
+                            int pid = PowerPointApplicationManager.CurrentExamPid;
+                            if (pid <= 0)
+                                pid = PowerPointApplicationManager.TryGetPowerPointProcessId(pptApp);
+                            PowerPointApplicationManager.EnsurePowerPointProcessExited(
+                                pid,
+                                waitAfterQuitMs: 0,
+                                waitAfterKillMs: 2000,
+                                logContext: "CloseAllPowerPointPresentations.stuck");
                             break;
                         }
                         prevCount = newCount;
@@ -4047,6 +4353,7 @@ namespace MOS_PowerPoint_app.Views
 
         protected override void OnClosed(EventArgs e)
         {
+            _isClosed = true;
             CloseAnswerGuide();
             _timer?.Stop();
             _projectTimer?.Stop();
@@ -4054,6 +4361,7 @@ namespace MOS_PowerPoint_app.Views
             {
                 _viewModel.CloseAnswerGuideRequested -= OnCloseAnswerGuideRequested;
                 _viewModel.PropertyChanged -= OnViewModelPropertyChanged;
+                _viewModel.ExamEnded -= OnExamEnded;
             }
             // ウィンドウを閉じる際にタスク情報をクリアし、次回起動時に古い情報でチェックが走るのを防ぐ
             Libraries.PPLogReader.ClearCurrentTaskFile();
@@ -4144,6 +4452,20 @@ namespace MOS_PowerPoint_app.Views
                     return;
                 }
 
+                bool destructiveConfirmed = false;
+                try
+                {
+                    using (var baselineGrader = new PowerPointGrader())
+                    {
+                        if (baselineGrader.Connect())
+                            destructiveConfirmed = baselineGrader.LogOpenTaskBaselineDiffOnce(_currentProjectId);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine("[RetryAttempt] LogOpenTaskBaselineDiffOnce: " + ex.Message);
+                }
+
                 foreach (var key in keysToScore)
                 {
                     if (!TryParseTaskKey(key, out int projectId, out int taskId))
@@ -4163,13 +4485,32 @@ namespace MOS_PowerPoint_app.Views
                             else
                             {
                                 grader.StartTaskAndWaitForSnapshot(projectId, taskId, attemptNo, 2000, 50);
-                                passed = grader.GradeTask(projectId, taskId, attemptNo);
+                                Libraries.PowerPointScoreExplanation.ClearCheckerReason();
+                                // 開いているタスクは採点前確定済み。他タスクは離脱時ログまたはベースライン再比較。
+                                bool skipCompare = destructiveConfirmed
+                                    && projectId == _currentProjectId
+                                    && taskId == _currentTaskId;
+                                passed = grader.GradeTask(
+                                    projectId, taskId, attemptNo, false, skipCompare,
+                                    out bool gateFailed, out List<string> gateActions);
+                                if (!_isVariantMode)
+                                {
+                                    string failReason = Libraries.PowerPointScoreExplanation.ResolveFailReason(
+                                        passed.Value, gateFailed, gateActions);
+                                    Libraries.ScoreResultStore.RecordResult(
+                                        _groupId, projectId, taskId, passed.Value, failReason);
+                                }
+                                else
+                                {
+                                    Libraries.PowerPointScoreExplanation.TakeCheckerReason();
+                                }
                             }
                         }
                     }
                     catch (Exception ex)
                     {
                         isError = true;
+                        Libraries.PowerPointScoreExplanation.ClearCheckerReason();
                         System.Diagnostics.Debug.WriteLine($"[RetryAttempt] Rescore error for {key}: {ex.Message}");
                     }
 

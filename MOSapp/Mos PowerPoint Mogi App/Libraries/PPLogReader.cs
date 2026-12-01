@@ -316,7 +316,8 @@ namespace Libraries
         /// <summary>
         /// 現在タスク共有ファイルを原子的に書き込む。
         /// 形式: ProjectId,TaskId,ExemptFlags,AttemptNo,SnapshotGen（5項目固定）。
-        /// UI 遷移は SnapshotGen=0、採点時は &gt;0。
+        /// UI 遷移は SnapshotGen=0（課題開始時ベースライン取得）、
+        /// 採点時は SnapshotGen&gt;0（VSTO 応答 ACK 要求。ベースラインは上書きしない）。
         /// </summary>
         public static void WriteCurrentTaskFile(int projectId, int taskId, int exemptFlags, int attemptNo, int snapshotGen = 0)
         {
@@ -403,10 +404,16 @@ namespace Libraries
             return Path.Combine(Path.GetTempPath(), "mos_ppt_destructive_errors.log");
         }
 
-        /// <summary>スナップショットファイルのパスを取得（%TEMP%\mos_ppt_snapshot.txt）</summary>
+        /// <summary>課題開始時ベースライン（%TEMP%\mos_ppt_snapshot.txt）。SnapshotGen=0 専用。</summary>
         public static string GetSnapshotPath()
         {
             return Path.Combine(Path.GetTempPath(), "mos_ppt_snapshot.txt");
+        }
+
+        /// <summary>採点時 VSTO 応答 ACK（%TEMP%\mos_ppt_snapshot_ack.txt）。ベースラインとは別ファイル。</summary>
+        public static string GetSnapshotAckPath()
+        {
+            return Path.Combine(Path.GetTempPath(), "mos_ppt_snapshot_ack.txt");
         }
 
         /// <summary>
@@ -700,6 +707,44 @@ namespace Libraries
             return false;
         }
 
+        /// <summary>
+        /// 破壊的操作ログの当該行から差分トークンを取り出す（" | " 区切り、重複なし）。
+        /// </summary>
+        public static List<string> GetLoggedDestructiveErrorTokens(
+            int projectId, int taskId, int attemptNo, int variantSetNo = 0)
+        {
+            var result = new List<string>();
+            try
+            {
+                string path = GetDestructiveLogPath();
+                if (!File.Exists(path))
+                    return result;
+                string prefix = FormatDestructivePrefix(projectId, taskId, attemptNo, variantSetNo);
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (string line in File.ReadAllLines(path))
+                {
+                    if (line == null || !line.StartsWith(prefix, StringComparison.Ordinal))
+                        continue;
+                    string body = line.Substring(prefix.Length).Trim();
+                    if (string.IsNullOrEmpty(body))
+                        continue;
+                    foreach (string part in body.Split(new[] { " | " }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        string token = part.Trim();
+                        if (token.Length == 0)
+                            continue;
+                        if (seen.Add(token))
+                            result.Add(token);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("[PPLogReader] GetLoggedDestructiveErrorTokens: " + ex.Message);
+            }
+            return result;
+        }
+
         /// <summary>破壊的操作ログへ追記（Word の AppendDestructiveErrors 相当）。</summary>
         public static void AppendDestructiveErrors(
             int projectId, int taskId, int attemptNo, IList<string> errors, int variantSetNo = 0)
@@ -718,7 +763,7 @@ namespace Libraries
             }
         }
 
-        /// <summary>スナップショットファイルをクリアする。</summary>
+        /// <summary>課題開始時ベースラインファイルをクリアする（採点 ACK は消さない）。</summary>
         public static void ClearSnapshot()
         {
             try
@@ -733,21 +778,75 @@ namespace Libraries
             }
         }
 
+        /// <summary>採点 ACK ファイルをクリアする。</summary>
+        public static void ClearSnapshotAck()
+        {
+            try
+            {
+                string path = GetSnapshotAckPath();
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("[PPLogReader] Error clearing snapshot ACK: " + ex.Message);
+            }
+        }
+
+        /// <summary>ベースラインと ACK の両方をクリアする（プロジェクトリセット／試験開始時）。</summary>
+        public static void ClearSnapshotArtifacts()
+        {
+            ClearSnapshot();
+            ClearSnapshotAck();
+        }
+
         private static int _snapshotGenerationCounter;
 
-        /// <summary>採点直前のスナップショット再取得用に、単調増加の世代番号を払い出す。</summary>
+        /// <summary>採点時 ACK 要求用に、単調増加の世代番号を払い出す（ベースライン再取得には使わない）。</summary>
         public static int AllocateSnapshotGeneration()
         {
             return Interlocked.Increment(ref _snapshotGenerationCounter);
         }
 
-        /// <summary>スナップショットファイルから TaskId / AttemptNo / SnapshotGen を読み取る。</summary>
-        public static bool TryReadSnapshotMeta(string snapshotPath, out int projectId, out int taskId, out int attemptNo, out int snapshotGen)
+        /// <summary>
+        /// VSTO が採点 ACK を書き込む。形式はキー:値の行。
+        /// TaskId:P,T / AttemptNo / SnapshotGen / VariantSetNo
+        /// </summary>
+        public static void WriteSnapshotAck(
+            int projectId, int taskId, int attemptNo, int snapshotGen, int variantSetNo = 0)
+        {
+            try
+            {
+                if (attemptNo < 1) attemptNo = 1;
+                if (snapshotGen < 1) return;
+                if (variantSetNo < 0) variantSetNo = 0;
+                var sb = new StringBuilder();
+                sb.AppendLine($"TaskId:{projectId},{taskId}");
+                sb.AppendLine($"AttemptNo:{attemptNo}");
+                sb.AppendLine($"SnapshotGen:{snapshotGen}");
+                sb.AppendLine($"VariantSetNo:{variantSetNo}");
+                AtomicWriteAllText(GetSnapshotAckPath(), sb.ToString());
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine("[PPLogReader] WriteSnapshotAck: " + ex.Message);
+            }
+        }
+
+        /// <summary>スナップショット／ACK ファイルから TaskId / AttemptNo / SnapshotGen / VariantSetNo を読み取る。</summary>
+        public static bool TryReadSnapshotMeta(
+            string snapshotPath,
+            out int projectId,
+            out int taskId,
+            out int attemptNo,
+            out int snapshotGen,
+            out int variantSetNo)
         {
             projectId = -1;
             taskId = -1;
             attemptNo = 1;
             snapshotGen = 0;
+            variantSetNo = 0;
             if (string.IsNullOrWhiteSpace(snapshotPath) || !File.Exists(snapshotPath))
                 return false;
 
@@ -774,15 +873,34 @@ namespace Libraries
                     int.TryParse(value, out attemptNo);
                     if (attemptNo < 1) attemptNo = 1;
                 }
+                else if (string.Equals(key, "VariantSetNo", StringComparison.Ordinal))
+                {
+                    int.TryParse(value, out variantSetNo);
+                    if (variantSetNo < 0) variantSetNo = 0;
+                }
             }
             return hasTaskId;
+        }
+
+        /// <summary>スナップショットファイルから TaskId / AttemptNo / SnapshotGen を読み取る。</summary>
+        public static bool TryReadSnapshotMeta(string snapshotPath, out int projectId, out int taskId, out int attemptNo, out int snapshotGen)
+        {
+            return TryReadSnapshotMeta(snapshotPath, out projectId, out taskId, out attemptNo, out snapshotGen, out _);
         }
 
         /// <summary>後方互換: AttemptNo を返さないオーバーロード。</summary>
         public static bool TryReadSnapshotMeta(string snapshotPath, out int projectId, out int taskId, out int snapshotGen)
         {
-            bool ok = TryReadSnapshotMeta(snapshotPath, out projectId, out taskId, out int attemptNo, out snapshotGen);
+            bool ok = TryReadSnapshotMeta(snapshotPath, out projectId, out taskId, out int attemptNo, out snapshotGen, out _);
             return ok;
+        }
+
+        /// <summary>採点 ACK メタデータを読み取る。</summary>
+        public static bool TryReadSnapshotAckMeta(
+            out int projectId, out int taskId, out int attemptNo, out int snapshotGen, out int variantSetNo)
+        {
+            return TryReadSnapshotMeta(
+                GetSnapshotAckPath(), out projectId, out taskId, out attemptNo, out snapshotGen, out variantSetNo);
         }
 
         /// <summary>
@@ -1121,17 +1239,27 @@ namespace Libraries
 
         public static bool HasDisallowedOperations(int projectId, int taskId, int attemptNo, HashSet<string> allowedOperationTypes)
         {
+            return CollectDisallowedOperationTypes(projectId, taskId, attemptNo, allowedOperationTypes).Count > 0;
+        }
+
+        /// <summary>許可外の操作タイプを重複なく列挙する。</summary>
+        public static List<string> CollectDisallowedOperationTypes(
+            int projectId, int taskId, int attemptNo, HashSet<string> allowedOperationTypes)
+        {
+            var result = new List<string>();
             if (allowedOperationTypes == null)
-                return false;
+                return result;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var ops = GetOperationsForTask(projectId, taskId, attemptNo);
             foreach (string opLine in ops)
             {
                 string type = GetOperationType(opLine);
                 if (string.IsNullOrEmpty(type)) continue;
-                if (!allowedOperationTypes.Contains(type))
-                    return true;
+                if (allowedOperationTypes.Contains(type)) continue;
+                if (seen.Add(type))
+                    result.Add(type);
             }
-            return false;
+            return result;
         }
 
         /// <summary>

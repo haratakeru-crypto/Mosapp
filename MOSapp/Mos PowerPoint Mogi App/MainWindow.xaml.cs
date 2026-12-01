@@ -105,6 +105,14 @@ namespace MOS_PowerPoint_app
             try
             {
                 Libraries.PowerPointBulkResetResult result = _viewModel.RunBulkReset(scope);
+                try
+                {
+                    var appBar = System.Windows.Application.Current?.Windows
+                        .OfType<Views.UiTestAppBarWindow>()
+                        .FirstOrDefault();
+                    appBar?.RefreshTaskReviewDisplayAfterBulkReset();
+                }
+                catch { }
                 ShowBulkResetResult(scope, result);
                 _viewModel.ResultMessage = result.TotalFail == 0
                     ? "すべてリセットしました。"
@@ -155,6 +163,7 @@ namespace MOS_PowerPoint_app
         private void ApplyExamineeTabState()
         {
             ApplyIdConfirmTabStyle();
+            ApplyCertiportNameDisplay();
             _viewModel.SelectedTabIndex = MosPracticeClient.ExamineeStore.IsRegistered
                 ? MosPracticeClient.ExamineeStore.PracticeTabIndex
                 : 0;
@@ -188,12 +197,33 @@ namespace MOS_PowerPoint_app
             ScoringLogList?.Reload();
             IdConfirmation?.Reload();
             ApplyIdConfirmTabStyle();
+            ApplyCertiportNameDisplay();
             _viewModel.SelectedTabIndex = 0;
         }
 
         private void IdConfirmation_Verified(object sender, EventArgs e)
         {
             ApplyIdConfirmTabStyle();
+            ApplyCertiportNameDisplay();
+        }
+
+        private void IdConfirmation_NameCaptured(object sender, string name)
+        {
+            ApplyCertiportNameDisplay(name);
+        }
+
+        private void ApplyCertiportNameDisplay(string name = null)
+        {
+            if (CertiportNameDisplay == null) return;
+            if (string.IsNullOrWhiteSpace(name) && MosPracticeClient.ExamineeStore.IsRegistered)
+                name = MosPracticeClient.ExamineeStore.Load()?.CertiportDisplayName;
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                CertiportNameDisplay.Visibility = Visibility.Collapsed;
+                return;
+            }
+            CertiportNameDisplay.Text = "Certiport: " + name;
+            CertiportNameDisplay.Visibility = Visibility.Visible;
         }
 
         private void VariantPlaceholderButton_Click(object sender, RoutedEventArgs e)
@@ -221,31 +251,23 @@ namespace MOS_PowerPoint_app
         }
 
         /// <summary>
-        /// 採点ログ起点の結果画面を終了するとき: PP を閉じ、AppBar を閉じ、メイン（採点ログ）へ戻る。
+        /// 採点ログ起点の結果画面終了時の追加フック（本体は ResultWindow.PerformExitCleanup）。
         /// </summary>
         private void ExitFromScoringLogResult()
         {
+            // ResultWindow 側で skip-Quit / ClearExamSession / AppBar 片付けを行う。
+            // ここでは参照だけ落とす。
             try
             {
-                PowerPointApplicationManager.ClosePowerPointApplicationForAppExit();
+                if (_appBarWindow != null)
+                {
+                    try { _appBarWindow.SetFromResultWindow(false); } catch { /* ignore */ }
+                    try { _appBarWindow.SetResultWindow(null); } catch { /* ignore */ }
+                }
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine("[ExitFromScoringLogResult] ClosePowerPoint: " + ex.Message);
-            }
-
-            var bar = _appBarWindow;
-            if (bar != null)
-            {
-                try { bar.SetFromResultWindow(false); } catch { /* ignore */ }
-                try { bar.SetResultWindow(null); } catch { /* ignore */ }
-                try { bar.Close(); } catch { /* ignore */ }
-                // OnAppBarWindowClosed で MainWindow 再表示
-            }
-            else
-            {
-                Show();
-                Activate();
+                System.Diagnostics.Debug.WriteLine("[ExitFromScoringLogResult] " + ex.Message);
             }
         }
 
@@ -260,6 +282,13 @@ namespace MOS_PowerPoint_app
         {
             if (entry == null || projectId <= 0 || taskId <= 0)
                 return;
+
+            if (_viewModel != null && !_viewModel.WaitForPowerPointShutdownToCompleteBeforeOpeningProject())
+            {
+                System.Diagnostics.Debug.WriteLine(
+                    "[MainWindow] NavigateFromScoringLogResult blocked by PowerPoint shutdown gate");
+                return;
+            }
 
             var appBar = EnsureAppBarForScoringLog(entry.GroupId, entry.IsVariantMode, projectId);
             if (appBar == null)
@@ -300,7 +329,7 @@ namespace MOS_PowerPoint_app
                 isVariantMode: isVariantMode,
                 viewModel: _viewModel);
             _appBarWindow.Closed += OnAppBarWindowClosed;
-            try { oldAppBar?.Close(); } catch { /* ignore */ }
+            try { oldAppBar?.CloseReplacingWithNewAppBar(); } catch { /* ignore */ }
             return _appBarWindow;
         }
 
@@ -386,7 +415,7 @@ namespace MOS_PowerPoint_app
                 var oldAppBar = _appBarWindow;
                 _appBarWindow = new Views.UiTestAppBarWindow(project.ProjectId, project.GroupId, _viewModel.ShowScoreButton, false, () => _viewModel.ScoreCommand.Execute(null), _viewModel.IsVariantMode, _viewModel);
                 _appBarWindow.Closed += OnAppBarWindowClosed;
-                oldAppBar?.Close();
+                try { oldAppBar?.CloseReplacingWithNewAppBar(); } catch { /* ignore */ }
             }
             if (_appBarWindow != null)
             {
@@ -413,13 +442,14 @@ namespace MOS_PowerPoint_app
 
         private void OnShowMainWindowRequested(object sender, EventArgs e)
         {
+            _viewModel?.EnableProjectSelection();
             this.Show();
             this.Activate();
         }
 
         private void OnExamEnded(object sender, EventArgs e)
         {
-            _appBarWindow = null;
+            // AppBar は自身の ExamEnded 購読で Close する。参照クリアは Closed で行う。
         }
 
         private void OnScoreCompleted(object sender, EventArgs e)
@@ -427,17 +457,13 @@ namespace MOS_PowerPoint_app
             var results = _viewModel?.TaskResults;
             if (results == null || results.Count == 0)
                 return;
-            // 採点結果をアプリバーの解答済み状態に反映（結果画面で〇が正しく表示されるようにする）
-            if (_appBarWindow != null && _viewModel?.CurrentProject != null)
+            // その場採点オーバーレイを閉じる。解答済みはユーザー自己判定のため採点結果で上書きしない。
+            if (_appBarWindow != null)
             {
-                try
-                {
-                    _appBarWindow.CloseInstantScoringOverlay();
-                    _appBarWindow.ApplyScoreResults(_viewModel.CurrentProject.ProjectId, results);
-                }
+                try { _appBarWindow.CloseInstantScoringOverlay(); }
                 catch (Exception ex)
                 {
-                    System.Diagnostics.Debug.WriteLine($"[OnScoreCompleted] ApplyScoreResults error: {ex.Message}");
+                    System.Diagnostics.Debug.WriteLine($"[OnScoreCompleted] CloseInstantScoringOverlay: {ex.Message}");
                 }
             }
             if (_appBarWindow != null)
