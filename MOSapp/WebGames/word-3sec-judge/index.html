@@ -1134,7 +1134,30 @@
       });
     }
 
+    // 講座管理のマイページから ?kz=<トークン> 付きで開かれたときだけ、クリアを講座管理に知らせる。
+    // トークンは講座管理が作った署名つきの値で、中身は見ずにそのまま返す。失敗しても表示は変えない。
+    // endGame() に来るのは全問を当てた（ジャッジし終えた）ときだけなので、score は全問数。
+    // ?kzo=devel のときは検証環境に送る（それ以外は本番）。
+    const KZ_GAME_ID = 'word-3sec-judge';
+    function reportClearToKouzakanri() {
+      try {
+        const params = new URLSearchParams(location.search);
+        const token = params.get('kz');
+        if (!token) return;
+        const origin = params.get('kzo') === 'devel'
+          ? 'https://devel-kouzakanri.rabbitswints.com'
+          : 'https://kouzakanri.rabbitswints.com';
+        fetch(origin + '/api/public-course-application/progress/game', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: token, gameId: KZ_GAME_ID, score: QUESTIONS.length, total: QUESTIONS.length }),
+          keepalive: true,
+        }).catch(function () {});
+      } catch (e) {}
+    }
+
     function endGame() {
+      reportClearToKouzakanri();
       stopFuse();
       isPlaying = false;
       isProcessing = true;
