@@ -1,11 +1,67 @@
 <!DOCTYPE html>
 <html lang="ja">
 <head>
+  <script>
+    (function () {
+      var theme = "light";
+      try { if (localStorage.getItem("mos-game-theme") === "dark") theme = "dark"; } catch (e) {}
+      document.documentElement.setAttribute("data-theme", theme);
+      document.addEventListener("DOMContentLoaded", function () {
+        var btn = document.getElementById("theme-toggle");
+        if (!btn) return;
+        function sync() {
+          var dark = document.documentElement.getAttribute("data-theme") === "dark";
+          btn.textContent = dark ? "ライト" : "ダーク";
+          btn.setAttribute("aria-pressed", dark ? "true" : "false");
+        }
+        sync();
+        btn.addEventListener("click", function () {
+          var next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+          document.documentElement.setAttribute("data-theme", next);
+          try { localStorage.setItem("mos-game-theme", next); } catch (e) {}
+          sync();
+        });
+      });
+    })();
+  </script>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>5秒スナイプ！ Word</title>
   <style>
     :root {
+      color-scheme: light;
+      --bg: #f4f6f8;
+      --card-bg: #ffffff;
+      --card-border: #d0d7de;
+      --text: #1a1a1a;
+      --subtext: #57606a;
+      --pass-color: #1a7f37;
+      --pass-glow: rgba(26, 127, 55, 0.28);
+      --hold-color: #cf222e;
+      --hold-glow: rgba(207, 34, 46, 0.28);
+      --accent: #0969da;
+      --combo: #9a6700;
+      --gold: #9a6700;
+      --ng: #cf222e;
+      --ok: #1a7f37;
+      --track: #e7ebf0;
+      --choice-bg: #ffffff;
+      --overlay: rgba(244, 246, 248, 0.97);
+      --overlay-round: rgba(244, 246, 248, 0.94);
+      --verdict-bg: rgba(255, 255, 255, 0.88);
+      --panel: #ffffff;
+      --panel-border: #d0d7de;
+      --divider: #e6eaee;
+      --card-shadow: 0 8px 24px rgba(31, 35, 40, 0.1);
+      --verdict-shadow: none;
+      --combo-glow: none;
+      --round-glow: none;
+      --popup-glow: 0 1px 0 #fff;
+      --gold-bg: rgba(154, 103, 0, 0.1);
+    }
+
+    html[data-theme="dark"] {
+      color-scheme: dark;
       --bg: #0d1117;
       --card-bg: #161b22;
       --card-border: #30363d;
@@ -15,6 +71,25 @@
       --pass-glow: rgba(46, 160, 67, 0.4);
       --hold-color: #f85149;
       --hold-glow: rgba(248, 81, 73, 0.4);
+      --accent: #58a6ff;
+      --combo: #e3b341;
+      --gold: #ffdf5d;
+      --ng: #ff7b72;
+      --ok: #7ee787;
+      --track: #21262d;
+      --choice-bg: #0d1117;
+      --overlay: rgba(13, 17, 23, 0.97);
+      --overlay-round: rgba(13, 17, 23, 0.9);
+      --verdict-bg: rgba(13, 17, 23, 0.62);
+      --panel: #161b22;
+      --panel-border: #30363d;
+      --divider: #21262d;
+      --card-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+      --verdict-shadow: 0 3px 12px #000;
+      --combo-glow: 0 0 10px rgba(227, 179, 65, 0.5);
+      --round-glow: 0 0 16px rgba(255, 223, 93, 0.6);
+      --popup-glow: 0 0 16px rgba(255, 223, 93, 0.8), 0 3px 8px #000;
+      --gold-bg: rgba(227, 179, 65, 0.1);
     }
 
     * {
@@ -71,25 +146,25 @@
     }
 
     .round-label {
-      color: #58a6ff;
+      color: var(--accent);
       margin-right: 8px;
     }
 
     .combo-badge {
       font-size: 16px;
-      color: #e3b341;
-      text-shadow: 0 0 10px rgba(227, 179, 65, 0.5);
+      color: var(--combo);
+      text-shadow: var(--combo-glow);
       transition: transform 0.15s ease;
     }
 
     .fuse-track {
       width: 100%;
       height: 12px;
-      background: #21262d;
+      background: var(--track);
       border-radius: 6px;
       position: relative;
       overflow: visible;
-      border: 1px solid #30363d;
+      border: 1px solid var(--panel-border);
     }
 
     .fuse-fill {
@@ -139,7 +214,7 @@
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+      box-shadow: var(--card-shadow);
       position: absolute;
     }
 
@@ -147,7 +222,7 @@
       font-size: 12px;
       font-weight: 800;
       letter-spacing: 1.5px;
-      color: #58a6ff;
+      color: var(--accent);
     }
 
     .card-body {
@@ -160,6 +235,10 @@
     }
 
     .card-question {
+      word-break: keep-all;
+      line-break: strict;
+      overflow-wrap: anywhere;
+      text-wrap: pretty;
       font-size: clamp(15px, 4.2vw, 20px);
       line-height: 1.5;
       font-weight: 700;
@@ -178,8 +257,8 @@
       min-width: 0;
       appearance: none;
       font: inherit;
-      background: #0d1117;
-      border: 2px solid #30363d;
+      background: var(--choice-bg);
+      border: 2px solid var(--panel-border);
       border-radius: 12px;
       padding: 14px 8px;
       text-align: center;
@@ -236,8 +315,8 @@
       overflow-wrap: anywhere;
     }
 
-    .choice-box.left .choice-label { color: #ff7b72; }
-    .choice-box.right .choice-label { color: #7ee787; }
+    .choice-box.left .choice-label { color: var(--text); }
+    .choice-box.right .choice-label { color: var(--text); }
 
     .verdict {
       position: absolute;
@@ -251,15 +330,15 @@
       opacity: 0;
       pointer-events: none;
       z-index: 8;
-      background: rgba(13, 17, 23, 0.62);
+      background: var(--verdict-bg);
       border-radius: 20px;
-      text-shadow: 0 3px 12px #000;
+      text-shadow: var(--verdict-shadow);
       transition: opacity 0.12s ease;
     }
 
     .verdict.show { opacity: 1; }
-    .verdict.ok { color: #7ee787; }
-    .verdict.ng { color: #ff7b72; }
+    .verdict.ok { color: var(--ok); }
+    .verdict.ng { color: var(--ng); }
 
     #combo-popup {
       position: absolute;
@@ -268,8 +347,8 @@
       transform: translate(-50%, -50%) scale(0.5);
       font-size: clamp(22px, 6vw, 30px);
       font-weight: 900;
-      color: #ffdf5d;
-      text-shadow: 0 0 16px rgba(255, 223, 93, 0.8), 0 3px 8px #000;
+      color: var(--gold);
+      text-shadow: var(--popup-glow);
       pointer-events: none;
       opacity: 0;
       z-index: 100;
@@ -302,7 +381,7 @@
     .overlay-screen {
       position: absolute;
       inset: 0;
-      background: rgba(13, 17, 23, 0.97);
+      background: var(--overlay);
       backdrop-filter: blur(8px);
       display: flex;
       flex-direction: column;
@@ -316,7 +395,7 @@
     .overlay-subtitle {
       font-size: 14px;
       font-weight: 800;
-      color: #58a6ff;
+      color: var(--accent);
       margin-bottom: 6px;
     }
 
@@ -324,9 +403,9 @@
       font-size: 26px;
       font-weight: 900;
       margin-bottom: 12px;
-      background: linear-gradient(135deg, #ff7b72, #e3b341, #7ee787);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
+      color: var(--text);
+      background: none;
+      -webkit-text-fill-color: currentColor;
     }
 
     .overlay-desc {
@@ -354,14 +433,14 @@
     }
 
     #round-screen {
-      background: rgba(13, 17, 23, 0.9);
+      background: var(--overlay-round);
     }
 
     .round-title {
       font-size: 30px;
       font-weight: 900;
-      color: #ffdf5d;
-      text-shadow: 0 0 16px rgba(255, 223, 93, 0.6);
+      color: var(--gold);
+      text-shadow: var(--round-glow);
       margin-bottom: 8px;
     }
 
@@ -379,8 +458,8 @@
 
     .result-stats {
       width: 100%;
-      background: #161b22;
-      border: 1px solid #30363d;
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
       border-radius: 12px;
       padding: 14px;
       margin-bottom: 12px;
@@ -407,10 +486,10 @@
 
     .result-comparison {
       font-size: 14px;
-      color: #ffdf5d;
+      color: var(--gold);
       font-weight: 700;
       margin-bottom: 16px;
-      background: rgba(227, 179, 65, 0.1);
+      background: var(--gold-bg);
       padding: 10px 14px;
       border-radius: 8px;
       line-height: 1.5;
@@ -428,13 +507,13 @@
       margin-bottom: 6px;
     }
 
-    .result-section.unsolvable h3 { color: #ff7b72; }
-    .result-section.timeout h3 { color: #e3b341; }
+    .result-section.unsolvable h3 { color: var(--ng); }
+    .result-section.timeout h3 { color: var(--combo); }
 
     .result-list {
       list-style: none;
-      background: #161b22;
-      border: 1px solid #30363d;
+      background: var(--panel);
+      border: 1px solid var(--panel-border);
       border-radius: 10px;
       padding: 4px 10px;
     }
@@ -444,7 +523,7 @@
       line-height: 1.5;
       color: var(--text);
       padding: 6px 0;
-      border-bottom: 1px solid #21262d;
+      border-bottom: 1px solid var(--divider);
     }
 
     .result-list li:last-child {
@@ -452,13 +531,13 @@
     }
 
     .result-list .item-id {
-      color: #58a6ff;
+      color: var(--accent);
       font-weight: 800;
       margin-right: 6px;
     }
 
     .result-list .item-count {
-      color: #e3b341;
+      color: var(--combo);
       font-weight: 800;
       margin-left: 6px;
       white-space: nowrap;
@@ -475,9 +554,32 @@
       color: var(--subtext);
       margin-top: 16px;
     }
+  
+    #theme-toggle {
+      position: fixed;
+      top: max(8px, env(safe-area-inset-top));
+      right: max(8px, env(safe-area-inset-right));
+      z-index: 500;
+      border: 1px solid var(--panel-border);
+      background: var(--card-bg);
+      color: var(--text);
+      font: 800 12px/1 inherit;
+      border-radius: 999px;
+      padding: 8px 12px;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    #theme-toggle:active { transform: scale(0.96); }
+
+    .stat-ok { color: var(--ok); }
+    .stat-ng { color: var(--ng); }
+    .stat-combo { color: var(--combo); }
+    .stat-gold { color: var(--gold); }
   </style>
 </head>
 <body>
+  <button type="button" id="theme-toggle" aria-label="表示モードを切り替え">ダーク</button>
 
   <div id="game-container">
     <header>
@@ -537,19 +639,19 @@
       <div class="result-comparison" id="result-comparison"></div>
       <div class="result-stats">
         <div class="stat-item">
-          <span class="stat-value" id="stat-pass" style="color: #7ee787;">0</span>
+          <span class="stat-value" id="stat-pass" style="color: var(--ok);">0</span>
           <span class="stat-label">正解</span>
         </div>
         <div class="stat-item">
-          <span class="stat-value" id="stat-wrong" style="color: #ff7b72;">0</span>
+          <span class="stat-value" id="stat-wrong" style="color: var(--ng);">0</span>
           <span class="stat-label">誤答</span>
         </div>
         <div class="stat-item">
-          <span class="stat-value" id="stat-timeout" style="color: #e3b341;">0</span>
+          <span class="stat-value" id="stat-timeout" style="color: var(--combo);">0</span>
           <span class="stat-label">時間切れ</span>
         </div>
         <div class="stat-item">
-          <span class="stat-value" id="stat-max-combo" style="color: #ffdf5d;">0</span>
+          <span class="stat-value" id="stat-max-combo" style="color: var(--gold);">0</span>
           <span class="stat-label">最大連続</span>
         </div>
       </div>
@@ -732,6 +834,46 @@
     const container = document.getElementById('game-container');
     const card = document.getElementById('card');
     const cardCategory = document.getElementById('card-category');
+    const WRAP_OPEN = "［「（(『【〔";
+    const WRAP_CLOSE = "］」）)』】〕";
+    const WRAP_NO_LEAD = /^[、。，．,.！？!?・ー～）」』】］〕]/;
+    const WRAP_PARTICLE = /^[ぁ-ゖー]+$/;
+    const WRAP_JOIN = /[ァ-ヺー・A-Za-z0-9Ａ-Ｚａ-ｚ０-９]/;
+    const WRAP_KANJI = /[一-龯々〆ヶ]/;
+    const WRAP_DIGIT = /[0-9０-９]/;
+
+    function escapeHtml(s) {
+      return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function setWrappedText(el, text) {
+      if (typeof Intl === "undefined" || typeof Intl.Segmenter !== "function") {
+        el.textContent = text;
+        return;
+      }
+      let depth = 0;
+      let prev = "";
+      let html = "";
+      for (const { segment } of new Intl.Segmenter("ja", { granularity: "word" }).segment(text)) {
+        const canBreak = prev !== "" && depth === 0 &&
+          !WRAP_PARTICLE.test(segment) &&
+          !WRAP_NO_LEAD.test(segment) &&
+          !WRAP_OPEN.includes(prev.slice(-1)) &&
+          !(WRAP_JOIN.test(prev.slice(-1)) && WRAP_JOIN.test(segment[0])) &&
+          !(WRAP_KANJI.test(prev.slice(-1)) && WRAP_KANJI.test(segment[0])) &&
+          !WRAP_DIGIT.test(prev.slice(-1)) &&
+          !/^[（(]/.test(segment);
+        if (canBreak) html += "<wbr>";
+        html += escapeHtml(segment);
+        for (const ch of segment) {
+          if (WRAP_OPEN.includes(ch)) depth++;
+          else if (WRAP_CLOSE.includes(ch) && depth > 0) depth--;
+        }
+        prev = segment;
+      }
+      el.innerHTML = html;
+    }
+
     const cardQuestion = document.getElementById('card-question');
     const verdict = document.getElementById('verdict');
     const fuseFill = document.getElementById('fuse-fill');
@@ -856,7 +998,7 @@
       roundText.textContent = `第 ${round} 周`;
       progressText.textContent = `${roundIndex + 1} / ${roundQueue.length} 問`;
       cardCategory.textContent = question.cat;
-      cardQuestion.textContent = question.q;
+      setWrappedText(cardQuestion, question.q);
       assignChoices(question);
       hideVerdict();
       card.style.opacity = '1';
@@ -1047,7 +1189,30 @@
       });
     }
 
+    // 講座管理のマイページから ?kz=<トークン> 付きで開かれたときだけ、クリアを講座管理に知らせる。
+    // トークンは講座管理が作った署名つきの値で、中身は見ずにそのまま返す。失敗しても表示は変えない。
+    // endGame() に来るのは全問を当てた（ジャッジし終えた）ときだけなので、score は全問数。
+    // ?kzo=devel のときは検証環境に送る（それ以外は本番）。
+    const KZ_GAME_ID = 'word-3sec-snipe';
+    function reportClearToKouzakanri() {
+      try {
+        const params = new URLSearchParams(location.search);
+        const token = params.get('kz');
+        if (!token) return;
+        const origin = params.get('kzo') === 'devel'
+          ? 'https://devel-kouzakanri.rabbitswints.com'
+          : 'https://kouzakanri.rabbitswints.com';
+        fetch(origin + '/api/public-course-application/progress/game', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: token, gameId: KZ_GAME_ID, score: QUESTIONS.length, total: QUESTIONS.length }),
+          keepalive: true,
+        }).catch(function () {});
+      } catch (e) {}
+    }
+
     function endGame() {
+      reportClearToKouzakanri();
       stopFuse();
       isPlaying = false;
       isProcessing = true;
