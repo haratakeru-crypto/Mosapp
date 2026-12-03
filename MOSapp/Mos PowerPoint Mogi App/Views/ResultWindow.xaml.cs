@@ -887,13 +887,21 @@ namespace MOS_PowerPoint_app.Views
             _seatChartSubmitStarted = true;
             try
             {
+                int? carelessCount = null;
+                if (!_isVariantMode)
+                {
+                    carelessCount = PowerPointTaskReviewState.CountCompletedWrong(
+                        _allProjectScoringResults,
+                        _projectTaskCompletedStates);
+                }
                 await MosPracticeClient.ResultSubmitBinder.BindAsync(
                     SeatChartSubmitStatusText,
                     SeatChartQrImage,
                     wrongTasks,
                     "PowerPoint",
                     _isVariantMode,
-                    TryResolvePracticeTotalScore());
+                    TryResolvePracticeTotalScore(),
+                    carelessCount);
             }
             catch (Exception ex)
             {
