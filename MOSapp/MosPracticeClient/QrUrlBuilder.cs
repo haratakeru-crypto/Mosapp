@@ -15,7 +15,8 @@ namespace MosPracticeClient
             string at,
             string subject,
             string attempt = null,
-            string range = null)
+            string range = null,
+            string careless = null)
         {
             string text = "university=" + (university ?? "")
                 + "\nname=" + (name ?? "")
@@ -29,6 +30,8 @@ namespace MosPracticeClient
             {
                 text += "\nattempt=" + attemptValue + "\nrange=" + rangeValue;
             }
+            if (!string.IsNullOrEmpty(careless))
+                text += "\ncareless=" + careless;
             return text;
         }
 
@@ -55,15 +58,19 @@ namespace MosPracticeClient
             string subject,
             string qrPathId = null,
             string attempt = null,
-            string range = null)
+            string range = null,
+            int? carelessCount = null)
         {
             string at = scoredAt.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture);
             string wrong = wrongCount.ToString(CultureInfo.InvariantCulture);
             string classroomValue = classroom ?? "";
             string attemptValue = attempt ?? "";
             string rangeValue = range ?? "";
+            string careless = carelessCount.HasValue
+                ? carelessCount.Value.ToString(CultureInfo.InvariantCulture)
+                : "";
             string canonical = BuildCanonical(
-                university, name, classroomValue, wrong, at, subject, attemptValue, rangeValue);
+                university, name, classroomValue, wrong, at, subject, attemptValue, rangeValue, careless);
             string sig = SignHex(canonical, ingestKey);
 
             var q = new StringBuilder();
@@ -79,6 +86,8 @@ namespace MosPracticeClient
                 q.Append("&attempt=").Append(Encode(attemptValue));
             if (rangeValue.Length > 0)
                 q.Append("&range=").Append(Encode(rangeValue));
+            if (careless.Length > 0)
+                q.Append("&careless=").Append(Encode(careless));
             q.Append("&sig=").Append(Encode(sig));
 
             string root = (baseUrl ?? "").Trim().TrimEnd('/');

@@ -355,13 +355,22 @@ namespace MOS_Word_app.Views
             _seatChartSubmitStarted = true;
             try
             {
+                int? carelessCount = null;
+                if (!_isVariantMode)
+                {
+                    carelessCount = WordTaskReviewState.CountCompletedWrong(
+                        ScoreResultStore.GetProjectResults(_groupId, ResultVariantSetNo),
+                        _projectTaskCompletedStates,
+                        IsUnimplementedTask);
+                }
                 await MosPracticeClient.ResultSubmitBinder.BindAsync(
                     SeatChartSubmitStatusText,
                     SeatChartQrImage,
                     wrongTasks,
                     "Word",
                     _isVariantMode,
-                    TryResolvePracticeTotalScore());
+                    TryResolvePracticeTotalScore(),
+                    carelessCount);
             }
             catch (Exception ex)
             {

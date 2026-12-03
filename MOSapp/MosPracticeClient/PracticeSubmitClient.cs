@@ -40,7 +40,8 @@ namespace MosPracticeClient
             int wrongCount,
             string subject,
             bool isVariant = false,
-            int? practiceTotalScore = null)
+            int? practiceTotalScore = null,
+            int? carelessCount = null)
         {
             var settings = PracticeSubmitConfig.Load();
             var profile = ExamineeStore.Load();
@@ -102,7 +103,8 @@ namespace MosPracticeClient
                 subject,
                 settings.QrPathId,
                 attempt,
-                range);
+                range,
+                carelessCount);
 
             try
             {
@@ -118,6 +120,8 @@ namespace MosPracticeClient
                     body["attempt"] = attempt;
                 if (!string.IsNullOrEmpty(range))
                     body["range"] = range;
+                if (carelessCount.HasValue)
+                    body["carelessCount"] = carelessCount.Value;
                 if (!string.IsNullOrWhiteSpace(profile.ClassroomName))
                     body["classroomName"] = profile.ClassroomName;
 

@@ -16,7 +16,8 @@ namespace MosPracticeClient
             int wrongCount,
             string subject,
             bool isVariant = false,
-            int? practiceTotalScore = null)
+            int? practiceTotalScore = null,
+            int? carelessCount = null)
         {
             SetUi(statusText, qrImage, "座席表へ送信中…", false, null);
 
@@ -30,7 +31,7 @@ namespace MosPracticeClient
             }
 
             var result = await PracticeSubmitClient.SubmitInitialAsync(
-                wrongCount, subject, isVariant, practiceTotalScore).ConfigureAwait(false);
+                wrongCount, subject, isVariant, practiceTotalScore, carelessCount).ConfigureAwait(false);
             if (result.Success)
             {
                 SetUi(statusText, qrImage, "座席表に送信しました（×の数: " + wrongCount + "）", false, null);

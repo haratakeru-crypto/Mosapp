@@ -198,7 +198,9 @@ namespace MOSExcelMogiApp.Views
                     UpdateTotalScoreDisplay(currentResults);
                 });
 
-                await StartSeatChartSubmitAsync(currentWrongTasks);
+                await StartSeatChartSubmitAsync(
+                    currentWrongTasks,
+                    TaskReviewState.CountCompletedWrong(currentResults, _completedStates));
 
                 // 結果を表示（非同期で読み込む）
                 await LoadProjectDataAsync();
@@ -223,7 +225,7 @@ namespace MOSExcelMogiApp.Views
                 UpdateTotalScoreDisplay(_allProjectResults);
             });
 
-            await StartSeatChartSubmitAsync(0);
+            await StartSeatChartSubmitAsync(0, 0);
             
             // 問題文データを読み込んで表示（全問正解として）
             await LoadProjectDataAsync();
@@ -341,7 +343,7 @@ namespace MOSExcelMogiApp.Views
             }
         }
 
-        private async Task StartSeatChartSubmitAsync(int wrongTasks)
+        private async Task StartSeatChartSubmitAsync(int wrongTasks, int carelessCount)
         {
             if (_fromScoringLog || _seatChartSubmitStarted) return;
             _seatChartSubmitStarted = true;
@@ -353,7 +355,8 @@ namespace MOSExcelMogiApp.Views
                     wrongTasks,
                     "Excel",
                     _isVariantMode,
-                    TryResolvePracticeTotalScore());
+                    TryResolvePracticeTotalScore(),
+                    _isVariantMode ? (int?)null : carelessCount);
             }
             catch (Exception ex)
             {
